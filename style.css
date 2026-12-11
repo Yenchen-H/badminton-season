@@ -326,6 +326,8 @@ input[type="date"] { color-scheme: dark; }
 .score-box.small span { font-size: 14px; }
 .btn.danger { color: var(--danger); border-color: var(--danger); margin-top: 8px; }
 .season-form { grid-template-columns: 1fr; }
+.hd-head { display: flex; align-items: center; gap: 6px; }
+.hd-head .icon-btn { font-size: 20px; color: var(--muted); margin-top: 14px; }
 
 /* ===== 19. 響應式：平板（768px 以上） ===== */
 @media (min-width: 768px) {

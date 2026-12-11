@@ -481,9 +481,15 @@ $("startBtn").addEventListener("click", async () => {
 
   try {
     if (state.mode === "edit" && currentSession()) {
-      await updateDoc(doc(db, "sessions", state.currentId), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "sessions", state.currentId), {
         date, title, attendees, updatedAt: serverTimestamp()
       });
+      // 日期改了的話，這個場次的比賽日期也要一起改
+      if (date !== currentSession().date) {
+        state.matches.forEach((m) => batch.update(doc(db, "matches", m.id), { date }));
+      }
+      await batch.commit();
       state.mode = "view";
       renderToday();
     } else {
@@ -1204,7 +1210,43 @@ function renderHistoryDetail() {
   if (ms.length === 0) box.innerHTML = '<p class="hint">沒有比賽紀錄</p>';
 
   $("hdDelete").classList.toggle("hidden", !state.user);
+  $("hdEditBtn").classList.toggle("hidden", !state.user);
+  if (!state.user) $("hdEditForm").classList.add("hidden");
 }
+
+// 歷史頁：管理員編輯場次的標題和日期
+$("hdEditBtn").addEventListener("click", () => {
+  const s = state.sessions.find((x) => x.id === state.historyId);
+  if (!s) return;
+  $("hdDate").value = s.date;
+  $("hdTitleInput").value = s.title;
+  $("hdEditForm").classList.remove("hidden");
+  $("hdTitleInput").focus();
+});
+
+$("hdEditCancel").addEventListener("click", () => $("hdEditForm").classList.add("hidden"));
+
+$("hdEditSave").addEventListener("click", async () => {
+  const s = state.sessions.find((x) => x.id === state.historyId);
+  const date = $("hdDate").value;
+  const title = $("hdTitleInput").value.trim();
+  if (!s || !date || !title) {
+    alert("請填寫日期和標題");
+    return;
+  }
+  try {
+    // 場次和它底下所有比賽的日期要一起改，排行榜的賽季區間才會正確
+    const batch = writeBatch(db);
+    batch.update(doc(db, "sessions", s.id), { date, title });
+    if (date !== s.date) {
+      matchesOf(s.id).forEach((m) => batch.update(doc(db, "matches", m.id), { date }));
+    }
+    await batch.commit();
+    $("hdEditForm").classList.add("hidden");
+  } catch (err) {
+    alert("儲存失敗：" + err.code);
+  }
+});
 
 // 一場比賽的列；管理員多了編輯、刪除按鈕
 function historyMatchRow(m, label) {

@@ -116,8 +116,21 @@
         <!-- 單一場次詳細 -->
         <div id="historyDetail" class="hidden">
           <button class="btn small" id="historyBack"><i class="ti ti-arrow-left"></i> 返回列表</button>
-          <h2 class="form-title" id="hdTitle" style="margin-top:14px"></h2>
+          <div class="hd-head">
+            <h2 class="form-title" id="hdTitle" style="margin:14px 0 0"></h2>
+            <button class="icon-btn hidden" id="hdEditBtn" aria-label="編輯標題和日期"><i class="ti ti-edit"></i></button>
+          </div>
           <p class="hint" id="hdInfo"></p>
+          <div class="card hidden" id="hdEditForm">
+            <div class="form-grid">
+              <label>日期<input type="date" id="hdDate"></label>
+              <label>標題<input id="hdTitleInput" maxlength="30"></label>
+            </div>
+            <div class="row-btns">
+              <button class="btn" id="hdEditCancel">取消</button>
+              <button class="btn primary" id="hdEditSave">儲存</button>
+            </div>
+          </div>
           <div class="card">
             <h3>當天排名</h3>
             <div id="hdRank"></div>
