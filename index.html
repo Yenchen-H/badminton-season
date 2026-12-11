@@ -96,9 +96,51 @@
       </section>
 
       <section class="view hidden" id="view-analysis">
-        <div class="card empty">
+        <div class="ana-selects">
+          <div class="session-bar">
+            <i class="ti ti-user"></i>
+            <select id="anaPlayer" aria-label="選擇球員"></select>
+            <i class="ti ti-chevron-down"></i>
+          </div>
+          <div class="session-bar">
+            <i class="ti ti-flag"></i>
+            <select id="anaSeason" aria-label="選擇賽季"></select>
+            <i class="ti ti-chevron-down"></i>
+          </div>
+        </div>
+
+        <div id="anaEmpty" class="card empty hidden">
           <i class="ti ti-chart-bar"></i>
-          <p>個人分析將在步驟 7 加入</p>
+          <p>這段期間沒有這位球員的比賽紀錄</p>
+        </div>
+
+        <div id="anaBody">
+          <div class="stat-grid">
+            <div class="stat"><span>積分</span><b class="mono neon" id="stPts">0</b></div>
+            <div class="stat"><span>勝率</span><b class="mono" id="stRate">0%</b></div>
+            <div class="stat"><span>出賽</span><b class="mono" id="stGames">0</b></div>
+            <div class="stat"><span>平均分差</span><b class="mono" id="stDiff">0</b></div>
+          </div>
+
+          <div class="ana-grid">
+            <div class="card">
+              <h3>積分走勢（每個場次後的累積積分）</h3>
+              <div id="anaChart"></div>
+            </div>
+            <div class="card">
+              <h3>最近 10 場</h3>
+              <div class="form-dots" id="anaForm"></div>
+              <p class="hint" id="anaStreak"></p>
+            </div>
+            <div class="card">
+              <h3>最佳搭檔（一起打 3 場以上）</h3>
+              <div id="anaPartners"></div>
+            </div>
+            <div class="card">
+              <h3>對手分析（交手 3 場以上）</h3>
+              <div id="anaOpponents"></div>
+            </div>
+          </div>
         </div>
       </section>
 
