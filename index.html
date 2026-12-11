@@ -145,9 +145,47 @@
       </section>
 
       <section class="view hidden" id="view-report">
-        <div class="card empty">
+        <div class="seg">
+          <button class="seg-btn active" data-report="session">本週戰報</button>
+          <button class="seg-btn" data-report="season">賽季回顧</button>
+        </div>
+
+        <div class="session-bar">
+          <i class="ti ti-list-details" id="rpTargetIcon"></i>
+          <select id="rpTarget" aria-label="選擇場次或賽季"></select>
+          <i class="ti ti-chevron-down"></i>
+        </div>
+
+        <!-- 管理員：產生戰報 -->
+        <div class="card hidden" id="rpControls">
+          <h3>產生新戰報</h3>
+          <div class="tone-row">
+            <button class="chip on" data-tone="hype">熱血主播</button>
+            <button class="chip" data-tone="roast">幽默損友</button>
+          </div>
+          <button class="btn primary block" id="rpGenerate"><i class="ti ti-sparkles"></i> 產生戰報</button>
+          <p class="hint" id="rpNoKey"></p>
+        </div>
+
+        <!-- AI 處理過程 -->
+        <div class="card hidden" id="rpLogCard">
+          <h3>AI 處理過程</h3>
+          <ol class="ai-log" id="rpLog"></ol>
+        </div>
+
+        <!-- 戰報內容 -->
+        <div class="card hidden" id="rpResult">
+          <div class="rp-meta" id="rpMeta"></div>
+          <div class="rp-text" id="rpText"></div>
+          <div class="rp-check" id="rpCheck"></div>
+          <div class="row-btns">
+            <button class="btn" id="rpCopy"><i class="ti ti-copy"></i> 複製到 LINE</button>
+          </div>
+        </div>
+
+        <div class="card empty hidden" id="rpEmpty">
           <i class="ti ti-news"></i>
-          <p>AI 戰報將在步驟 8 加入</p>
+          <p>這裡還沒有戰報</p>
         </div>
       </section>
 
@@ -242,9 +280,21 @@
       </section>
 
       <section class="admin-view hidden" id="admin-ai">
-        <div class="card empty">
-          <i class="ti ti-key"></i>
-          <p>API Key 設定將在步驟 8 加入</p>
+        <div class="card">
+          <h3>Groq API Key</h3>
+          <p class="hint" style="margin-top:0">Key 只存在這台裝置的瀏覽器裡，不會上傳到雲端或 GitHub。換裝置要重新輸入。</p>
+          <div class="row-input">
+            <input type="password" id="aiKey" placeholder="gsk_..." autocomplete="off">
+            <button class="btn" id="aiKeyToggle" aria-label="顯示或隱藏"><i class="ti ti-eye"></i></button>
+          </div>
+          <label class="field-label">模型
+            <select id="aiModel" class="select"></select>
+          </label>
+          <div class="row-btns">
+            <button class="btn" id="aiClear">清除 Key</button>
+            <button class="btn primary" id="aiSave">儲存並測試連線</button>
+          </div>
+          <p class="hint" id="aiStatus"></p>
         </div>
       </section>
 

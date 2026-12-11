@@ -5,6 +5,7 @@
 //        頭像（上傳照片或文字頭像）、今日上場次數徽章、響應式版面
 // 步驟 6：賽季管理、排行榜、歷史紀錄、管理員修改／刪除比分
 // 步驟 7：個人分析（數字卡片、積分走勢、最近戰績、最佳搭檔、對手分析）
+// 步驟 8：AI 戰報（Tool Use 查數據 → 撰寫 → Reflection 核對）、賽季回顧
 // =====================================================
 
 // ---------- 1. 載入 Firebase ----------
@@ -83,10 +84,10 @@ document.querySelectorAll(".tab").forEach((btn) => {
 });
 
 // ---------- 5. 後台：分段切換（成員／賽季／AI 設定） ----------
-document.querySelectorAll(".seg-btn").forEach((btn) => {
+document.querySelectorAll("[data-admin]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const name = btn.dataset.admin;
-    document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll("[data-admin]").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll(".admin-view").forEach((v) => v.classList.toggle("hidden", v.id !== "admin-" + name));
   });
 });
@@ -149,6 +150,7 @@ onAuthStateChanged(auth, (user) => {
   if (!user) showAdmin(false);
   renderToday();
   renderHistory();
+  renderReport();
 });
 
 // =====================================================
@@ -1341,6 +1343,7 @@ function renderAll() {
   renderRank();
   renderHistory();
   renderAnalysis();
+  renderReport();
 }
 
 // =====================================================
@@ -1715,4 +1718,603 @@ function renderTrendChart(st, matches) {
       ${points.length > 1 ? `<text x="${x(points.length - 1)}" y="${H - 6}" fill="#6B7280" font-size="10" text-anchor="end">${lastP.label}</text>` : ""}
     </svg>
     <p class="hint">共 ${points.length} 個場次，累積 ${lastP.value} 分</p>`;
+}
+
+// =====================================================
+// 步驟 8：AI 設定（Groq API Key 只存在這台裝置）
+// =====================================================
+
+const GROQ_URL = "https://api.groq.com/openai/v1";
+const DEFAULT_MODEL = "llama-3.3-70b-versatile";
+
+// localStorage 在某些瀏覽器（例如無痕模式）可能不能用，所以包在 try 裡
+function getLocal(key, fallback = "") {
+  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+}
+function setLocal(key, value) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch { /* 存不了就算了 */ }
+}
+
+const ai = {
+  key: getLocal("groqKey"),
+  model: getLocal("groqModel", DEFAULT_MODEL)
+};
+
+function fillModelSelect(models) {
+  const sel = $("aiModel");
+  sel.innerHTML = "";
+  const list = models.length ? models : [ai.model];
+  if (!list.includes(ai.model)) list.unshift(ai.model);
+  list.forEach((m) => {
+    const o = document.createElement("option");
+    o.value = m;
+    o.textContent = m;
+    sel.appendChild(o);
+  });
+  sel.value = ai.model;
+}
+
+$("aiKey").value = ai.key;
+fillModelSelect([]);
+$("aiStatus").textContent = ai.key ? "這台裝置已設定 Key" : "尚未設定 Key";
+
+$("aiKeyToggle").addEventListener("click", () => {
+  $("aiKey").type = $("aiKey").type === "password" ? "text" : "password";
+});
+
+$("aiModel").addEventListener("change", (e) => {
+  ai.model = e.target.value;
+  setLocal("groqModel", ai.model);
+});
+
+$("aiClear").addEventListener("click", () => {
+  ai.key = "";
+  setLocal("groqKey", "");
+  $("aiKey").value = "";
+  $("aiStatus").textContent = "已清除這台裝置的 Key";
+  renderReport();
+});
+
+// 儲存並測試：用 Key 取得可用的模型清單，成功就代表 Key 有效
+$("aiSave").addEventListener("click", async () => {
+  const key = $("aiKey").value.trim();
+  if (!key) {
+    $("aiStatus").textContent = "請先輸入 Key";
+    return;
+  }
+  $("aiStatus").textContent = "測試連線中…";
+  try {
+    const res = await fetch(`${GROQ_URL}/models`, { headers: { Authorization: `Bearer ${key}` } });
+    if (!res.ok) throw new Error(res.status === 401 ? "Key 無效" : `HTTP ${res.status}`);
+    const data = await res.json();
+    const chatModels = data.data
+      .map((m) => m.id)
+      .filter((id) => !/whisper|tts|guard|playai|orpheus|prompt/i.test(id))
+      .sort();
+    ai.key = key;
+    setLocal("groqKey", key);
+    if (!chatModels.includes(ai.model)) {
+      ai.model = chatModels.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : chatModels[0];
+      setLocal("groqModel", ai.model);
+    }
+    fillModelSelect(chatModels);
+    $("aiStatus").textContent = `連線成功，可用模型 ${chatModels.length} 個`;
+    renderReport();
+  } catch (err) {
+    $("aiStatus").textContent = "連線失敗：" + (err.message === "Failed to fetch" ? "網路錯誤或瀏覽器擋下請求" : err.message);
+  }
+});
+
+// 呼叫 Groq 的聊天 API（和 OpenAI 的格式一樣）
+async function callGroq(body) {
+  const res = await fetch(`${GROQ_URL}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ai.key}` },
+    body: JSON.stringify({ model: ai.model, ...body })
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { msg = (await res.json()).error.message; } catch { /* 用預設訊息 */ }
+    if (res.status === 429) msg = "請求太頻繁，請等一分鐘再試（" + msg + "）";
+    throw new Error(msg);
+  }
+  return (await res.json()).choices[0].message;
+}
+
+// =====================================================
+// 步驟 8：給 AI 用的「工具」——全部由程式計算，保證數字正確
+// =====================================================
+
+// 找出某個日期所屬的賽季
+function seasonOfDate(date) {
+  return state.seasons.find((s) => s.startDate <= date && date <= s.endDate) || null;
+}
+
+// 名字 → ID（AI 只知道名字）
+function idByName(name, candidates) {
+  const n = String(name || "").trim();
+  return candidates.find((id) => nameOf(id) === n) || null;
+}
+
+// --- 場次的事實資料 ---
+function sessionFacts(sessionId) {
+  const s = state.sessions.find((x) => x.id === sessionId);
+  const ms = matchesOf(sessionId).filter(isFinished);
+  const table = computeTable(ms);
+
+  // 每個人本場的得失分差、最長連勝
+  const extra = {};
+  s.attendees.forEach((id) => { extra[id] = { diff: 0, streak: 0, best: 0 }; });
+  ms.forEach((m) => {
+    const aWin = m.scoreA > m.scoreB;
+    [[m.teamA, m.scoreA - m.scoreB, aWin], [m.teamB, m.scoreB - m.scoreA, !aWin]].forEach(([team, d, win]) => {
+      team.forEach((id) => {
+        const e = extra[id] = extra[id] || { diff: 0, streak: 0, best: 0 };
+        e.diff += d;
+        e.streak = win ? e.streak + 1 : 0;
+        e.best = Math.max(e.best, e.streak);
+      });
+    });
+  });
+
+  const describe = (m) => ({
+    場地: m.court,
+    隊伍A: m.teamA.map(nameOf).join("、"),
+    隊伍B: m.teamB.map(nameOf).join("、"),
+    比分: `${m.scoreA}:${m.scoreB}`,
+    勝隊: (m.scoreA > m.scoreB ? m.teamA : m.teamB).map(nameOf).join("、")
+  });
+  const sortedByMargin = [...ms].sort((a, b) => Math.abs(a.scoreA - a.scoreB) - Math.abs(b.scoreA - b.scoreB));
+
+  return {
+    session: s,
+    matches: ms,
+    table,
+    extra,
+    overview: {
+      場次標題: s.title,
+      日期: s.date,
+      出席人數: s.attendees.length,
+      完成比賽數: ms.length,
+      最激烈的一場: ms.length ? describe(sortedByMargin[0]) : null,
+      分差最大的一場: ms.length ? describe(sortedByMargin[sortedByMargin.length - 1]) : null
+    }
+  };
+}
+
+function sessionStandings(f) {
+  return f.table.map((r, i) => ({
+    名次: i + 1,
+    球員: nameOf(r.id),
+    勝: r.wins,
+    敗: r.losses,
+    本場積分: r.points,
+    得失分差: f.extra[r.id] ? f.extra[r.id].diff : 0,
+    最長連勝: f.extra[r.id] ? f.extra[r.id].best : 0
+  }));
+}
+
+function playerDetail(f, name) {
+  const id = idByName(name, f.session.attendees);
+  if (!id) return { 錯誤: `本場出席名單中找不到「${name}」`, 出席名單: f.session.attendees.map(nameOf) };
+  const games = f.matches.filter((m) => m.teamA.includes(id) || m.teamB.includes(id)).map((m) => {
+    const inA = m.teamA.includes(id);
+    const my = inA ? m.scoreA : m.scoreB;
+    const op = inA ? m.scoreB : m.scoreA;
+    return {
+      搭檔: (inA ? m.teamA : m.teamB).filter((x) => x !== id).map(nameOf)[0],
+      對手: (inA ? m.teamB : m.teamA).map(nameOf).join("、"),
+      比分: `${my}:${op}`,
+      結果: my > op ? "勝" : "敗"
+    };
+  });
+  return { 球員: nameOf(id), 本場出賽: games.length, 每一場: games };
+}
+
+function seasonContext(f) {
+  const se = seasonOfDate(f.session.date);
+  if (!se) return { 說明: "這個場次不在任何賽季期間內，沒有賽季排名" };
+  const inSeason = matchesInSeason(se.id).filter(isFinished);
+  const before = computeTable(inSeason.filter((m) => m.sessionId !== f.session.id && m.date <= f.session.date));
+  const after = computeTable(inSeason.filter((m) => m.date <= f.session.date));
+  const rankOf = (tbl, id) => { const i = tbl.findIndex((r) => r.id === id); return i < 0 ? null : i + 1; };
+  const movers = f.session.attendees
+    .map((id) => ({ id, from: rankOf(before, id), to: rankOf(after, id) }))
+    .filter((x) => x.to !== null)
+    .map((x) => ({ 球員: nameOf(x.id), 之前名次: x.from ?? "首次上榜", 之後名次: x.to, 進步名次: x.from ? x.from - x.to : null }))
+    .sort((a, b) => (b.進步名次 ?? -99) - (a.進步名次 ?? -99));
+  return {
+    賽季: se.name,
+    本場後賽季前五名: after.slice(0, 5).map((r, i) => ({ 名次: i + 1, 球員: nameOf(r.id), 積分: r.points, 勝率: Math.round(r.rate * 100) + "%" })),
+    本場出席者名次變化: movers
+  };
+}
+
+// --- 賽季回顧的事實資料：獎項全部由程式算出 ---
+function seasonAwards(seasonId) {
+  const se = state.seasons.find((s) => s.id === seasonId);
+  const ms = matchesInSeason(seasonId).filter(isFinished);
+  const table = computeTable(ms);
+  if (!table.length) return { 說明: "這個賽季還沒有比賽" };
+
+  const sessionsIn = state.sessions
+    .filter((s) => (!se || (se.startDate <= s.date && s.date <= se.endDate)) && matchesOf(s.id).some(isFinished))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
+
+  // 勝率王：出賽場數至少要有最多場數的 30%（且至少 10 場）
+  const maxGames = Math.max(...table.map((r) => r.games));
+  const minGames = Math.max(10, Math.ceil(maxGames * 0.3));
+  const rateKing = [...table].filter((r) => r.games >= minGames).sort((a, b) => b.rate - a.rate || b.games - a.games)[0];
+
+  // 最佳搭檔：一起打 5 場以上，勝場最多（同勝場比勝率）
+  const pairs = {};
+  ms.forEach((m) => {
+    const aWin = m.scoreA > m.scoreB;
+    [[m.teamA, aWin], [m.teamB, !aWin]].forEach(([t, w]) => {
+      const k = pairKey(t[0], t[1]);
+      pairs[k] = pairs[k] || { ids: [...t], games: 0, wins: 0 };
+      pairs[k].games++;
+      if (w) pairs[k].wins++;
+    });
+  });
+  const bestPair = Object.values(pairs).filter((p) => p.games >= 5)
+    .sort((a, b) => b.wins - a.wins || b.wins / b.games - a.wins / a.games)[0];
+
+  // 最佳進步獎：賽季前半 vs 後半的勝率差（兩段都至少 5 場）
+  const half = Math.ceil(sessionsIn.length / 2);
+  const firstIds = new Set(sessionsIn.slice(0, half).map((s) => s.id));
+  const t1 = computeTable(ms.filter((m) => firstIds.has(m.sessionId)));
+  const t2 = computeTable(ms.filter((m) => !firstIds.has(m.sessionId)));
+  const improve = t2
+    .map((r2) => ({ r2, r1: t1.find((r) => r.id === r2.id) }))
+    .filter(({ r1, r2 }) => r1 && r1.games >= 5 && r2.games >= 5)
+    .map(({ r1, r2 }) => ({ id: r2.id, before: r1.rate, after: r2.rate, gain: r2.rate - r1.rate }))
+    .sort((a, b) => b.gain - a.gain)[0];
+
+  // 全勤獎：出席場次最多
+  const attend = {};
+  sessionsIn.forEach((s) => s.attendees.forEach((id) => { attend[id] = (attend[id] || 0) + 1; }));
+  const topAttend = Object.entries(attend).sort((a, b) => b[1] - a[1])[0];
+
+  // 鐵人獎：出賽場數最多
+  const ironman = [...table].sort((a, b) => b.games - a.games)[0];
+
+  const pct = (x) => Math.round(x * 100) + "%";
+  return {
+    賽季: se ? `${se.name}（${se.startDate} ～ ${se.endDate}）` : "全部紀錄",
+    場次數: sessionsIn.length,
+    比賽數: ms.length,
+    獎項: {
+      積分王MVP: { 球員: nameOf(table[0].id), 積分: table[0].points, 戰績: `${table[0].wins}勝${table[0].losses}敗` },
+      勝率王: rateKing ? { 球員: nameOf(rateKing.id), 勝率: pct(rateKing.rate), 出賽: rateKing.games, 門檻: `出賽至少 ${minGames} 場` } : "無人達到門檻",
+      最佳搭檔: bestPair ? { 組合: bestPair.ids.map(nameOf).join(" ＆ "), 一起出賽: bestPair.games, 勝場: bestPair.wins, 勝率: pct(bestPair.wins / bestPair.games) } : "無組合一起打滿 5 場",
+      最佳進步獎: improve && improve.gain > 0 ? { 球員: nameOf(improve.id), 前半季勝率: pct(improve.before), 後半季勝率: pct(improve.after) } : "無",
+      全勤獎: topAttend ? { 球員: nameOf(topAttend[0]), 出席場次: topAttend[1], 總場次: sessionsIn.length } : "無",
+      鐵人獎: { 球員: nameOf(ironman.id), 出賽場數: ironman.games }
+    },
+    賽季前五名: table.slice(0, 5).map((r, i) => ({ 名次: i + 1, 球員: nameOf(r.id), 積分: r.points, 勝率: pct(r.rate) }))
+  };
+}
+
+function playerSeason(seasonId, name) {
+  const ms = matchesInSeason(seasonId).filter(isFinished);
+  const ids = [...new Set(ms.flatMap((m) => [...m.teamA, ...m.teamB]))];
+  const id = idByName(name, ids);
+  if (!id) return { 錯誤: `這個賽季找不到「${name}」的比賽` };
+  const st = playerStats(id, ms);
+  const bestP = rankPairs(st.partners)[0];
+  return {
+    球員: nameOf(id), 積分: st.points, 戰績: `${st.wins}勝${st.losses}敗`, 勝率: Math.round(st.rate * 100) + "%",
+    平均分差: st.avgDiff.toFixed(1), 最佳搭檔: bestP ? `${nameOf(bestP.id)}（${bestP.wins}勝${bestP.games - bestP.wins}敗）` : "無"
+  };
+}
+
+// --- 工具清單：告訴 AI 有哪些工具可以用（JSON Schema 格式）---
+const SESSION_TOOLS = [
+  { type: "function", function: { name: "get_session_overview", description: "取得本場次的基本資料：標題、日期、出席人數、比賽數、最激烈的一場、分差最大的一場", parameters: { type: "object", properties: {} } } },
+  { type: "function", function: { name: "get_session_standings", description: "取得本場次所有球員的排名：勝敗、本場積分、得失分差、最長連勝", parameters: { type: "object", properties: {} } } },
+  { type: "function", function: { name: "get_player_detail", description: "取得某位球員在本場次每一場比賽的搭檔、對手、比分與勝負", parameters: { type: "object", properties: { name: { type: "string", description: "球員名字" } }, required: ["name"] } } },
+  { type: "function", function: { name: "get_season_context", description: "取得本場次結束後的賽季前五名，以及出席者的賽季名次變化", parameters: { type: "object", properties: {} } } }
+];
+
+const SEASON_TOOLS = [
+  { type: "function", function: { name: "get_season_awards", description: "取得賽季的所有獎項得主與數據（積分王、勝率王、最佳搭檔、最佳進步獎、全勤獎、鐵人獎）以及前五名", parameters: { type: "object", properties: {} } } },
+  { type: "function", function: { name: "get_player_season", description: "取得某位球員在這個賽季的積分、戰績、勝率、平均分差、最佳搭檔", parameters: { type: "object", properties: { name: { type: "string", description: "球員名字" } }, required: ["name"] } } }
+];
+
+// =====================================================
+// 步驟 8：產生戰報（Tool Use → 撰寫 → Reflection 核對）
+// =====================================================
+
+const TONES = {
+  hype: "你是台灣體育台的熱血羽球主播，語氣激昂、充滿臨場感，喜歡用「各位觀眾！」「漂亮！」這類播報用語，把業餘球賽講得像國際大賽一樣精彩。",
+  roast: "你是羽球團裡最愛開玩笑的損友，用台灣年輕人的口吻善意吐槽大家的表現，幽默但不刻薄。只能拿球技和比賽結果開玩笑，不可以提到外表、身材、年齡或任何人身攻擊。"
+};
+
+const COMMON_RULES = `
+寫作規則：
+1. 使用繁體中文與台灣用語，篇幅 250 到 350 字，要能直接貼到 LINE 群組，可以用少量 emoji。
+2. 你一開始不知道任何比賽數據，必須先呼叫工具查詢。文中所有的人名、數字、比分、勝敗、名次，都只能來自工具回傳的資料，絕對不可以自己編造或推測。
+3. 誇張的語氣可以，但事實不能錯。不確定的數字就不要寫。
+4. 不要使用 Markdown 標題或表格，直接輸出戰報本文。`;
+
+state.rpType = "session";
+state.rpTarget = null;
+state.rpTone = "hype";
+state.reports = [];
+let generating = false;
+
+onSnapshot(collection(db, "reports"), (snap) => {
+  state.reports = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0));
+  renderReport();
+}, () => { /* 還沒設定 reports 的規則時會讀取失敗，先忽略 */ });
+
+document.querySelectorAll("[data-report]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.rpType = btn.dataset.report;
+    state.rpTarget = null;
+    document.querySelectorAll("[data-report]").forEach((b) => b.classList.toggle("active", b === btn));
+    $("rpLogCard").classList.add("hidden");
+    renderReport();
+  });
+});
+
+document.querySelectorAll("[data-tone]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.rpTone = btn.dataset.tone;
+    document.querySelectorAll("[data-tone]").forEach((b) => b.classList.toggle("on", b === btn));
+  });
+});
+
+$("rpTarget").addEventListener("change", (e) => {
+  state.rpTarget = e.target.value;
+  $("rpLogCard").classList.add("hidden");
+  renderReport();
+});
+
+// 處理過程的紀錄：每一步一行
+function logStep(icon, text, cls = "") {
+  const li = document.createElement("li");
+  li.className = cls;
+  li.innerHTML = `<i class="ti ti-${icon}"></i>`;
+  const span = document.createElement("span");
+  span.textContent = text;
+  li.appendChild(span);
+  $("rpLog").appendChild(li);
+  return li;
+}
+
+const TOOL_LABELS = {
+  get_session_overview: "查詢場次概況",
+  get_session_standings: "查詢本場排名",
+  get_player_detail: "查詢球員表現",
+  get_season_context: "查詢賽季排名變化",
+  get_season_awards: "查詢賽季獎項",
+  get_player_season: "查詢球員賽季數據"
+};
+
+// 第一階段：Tool Use。讓 AI 自己決定要呼叫哪些工具，直到它寫出戰報
+async function writeWithTools(systemPrompt, userPrompt, tools, runTool, toolLog) {
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt }
+  ];
+  for (let round = 0; round < 6; round++) {
+    const msg = await callGroq({
+      messages,
+      tools,
+      tool_choice: round === 0 ? "required" : "auto",   // 第一輪強制先查資料
+      temperature: 0.8
+    });
+    if (!msg.tool_calls || msg.tool_calls.length === 0) {
+      return msg.content || "";
+    }
+    messages.push({ role: "assistant", content: msg.content || "", tool_calls: msg.tool_calls });
+    for (const call of msg.tool_calls) {
+      let args = {};
+      try { args = JSON.parse(call.function.arguments || "{}"); } catch { /* 參數壞掉就用空的 */ }
+      const result = runTool(call.function.name, args);
+      const label = TOOL_LABELS[call.function.name] || call.function.name;
+      toolLog.push(call.function.name + (args.name ? `(${args.name})` : ""));
+      logStep("tool", `呼叫工具：${label}${args.name ? `「${args.name}」` : ""}`);
+      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+    }
+  }
+  throw new Error("AI 呼叫工具太多次，沒有完成戰報");
+}
+
+// 第二階段：Reflection。另一個角色負責核對數字
+async function checkFacts(report, facts) {
+  const msg = await callGroq({
+    messages: [
+      { role: "system", content: "你是嚴格的數據核對員。請逐一檢查戰報中提到的每一個人名、數字、比分、勝負、名次與獎項，是否和提供的資料完全一致。誇張的語氣、比喻、形容詞不算錯誤；只有事實錯誤或資料中沒有的數字才算錯。只輸出 JSON，格式為 {\"pass\": true 或 false, \"errors\": [\"錯誤說明\", ...]}，沒有錯誤時 errors 為空陣列。" },
+      { role: "user", content: `【資料】\n${JSON.stringify(facts)}\n\n【戰報】\n${report}` }
+    ],
+    response_format: { type: "json_object" },
+    temperature: 0
+  });
+  try {
+    const r = JSON.parse(msg.content);
+    return { pass: !!r.pass && (!r.errors || r.errors.length === 0), errors: r.errors || [] };
+  } catch {
+    return { pass: false, errors: ["核對結果格式錯誤"] };
+  }
+}
+
+async function rewrite(systemPrompt, report, errors, facts) {
+  const msg = await callGroq({
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: `以下是你寫的戰報，核對員發現了錯誤。請只修正錯誤的地方，保持原本的語氣與長度，直接輸出修正後的完整戰報。\n\n【錯誤】\n${errors.map((e, i) => `${i + 1}. ${e}`).join("\n")}\n\n【正確資料】\n${JSON.stringify(facts)}\n\n【原本的戰報】\n${report}` }
+    ],
+    temperature: 0.5
+  });
+  return msg.content || report;
+}
+
+$("rpGenerate").addEventListener("click", async () => {
+  if (generating || !state.rpTarget || !ai.key) return;
+  generating = true;
+  $("rpGenerate").disabled = true;
+  $("rpLog").innerHTML = "";
+  $("rpLogCard").classList.remove("hidden");
+
+  const type = state.rpType;
+  const targetId = state.rpTarget;
+  const tone = state.rpTone;
+  const toolLog = [];
+
+  try {
+    let systemPrompt, userPrompt, tools, runTool, facts;
+
+    if (type === "session") {
+      const f = sessionFacts(targetId);
+      if (f.matches.length === 0) throw new Error("這個場次還沒有完成的比賽");
+      systemPrompt = TONES[tone] + COMMON_RULES;
+      userPrompt = `請為羽球團的場次「${f.session.title}」寫一篇戰報。要包含本場 MVP、最精彩的一場比賽，如果有人在賽季排名上進步很多也可以提到。`;
+      tools = SESSION_TOOLS;
+      runTool = (name, args) => {
+        if (name === "get_session_overview") return f.overview;
+        if (name === "get_session_standings") return sessionStandings(f);
+        if (name === "get_player_detail") return playerDetail(f, args.name);
+        if (name === "get_season_context") return seasonContext(f);
+        return { 錯誤: "沒有這個工具" };
+      };
+      // 核對用的完整資料（不管 AI 查了哪些，核對員都看得到全部）
+      facts = { 概況: f.overview, 本場排名: sessionStandings(f), 賽季: seasonContext(f) };
+    } else {
+      const awards = seasonAwards(targetId);
+      if (!awards.獎項) throw new Error("這個賽季還沒有比賽");
+      systemPrompt = TONES[tone] + COMMON_RULES + "\n5. 這是賽季頒獎典禮的回顧，要逐一介紹每個獎項的得主與他的數據，篇幅可以放寬到 400 字。";
+      userPrompt = `請為羽球團的「${awards.賽季}」寫一篇賽季回顧與頒獎詞。`;
+      tools = SEASON_TOOLS;
+      runTool = (name, args) => {
+        if (name === "get_season_awards") return awards;
+        if (name === "get_player_season") return playerSeason(targetId, args.name);
+        return { 錯誤: "沒有這個工具" };
+      };
+      facts = awards;
+    }
+
+    logStep("robot", `使用模型 ${ai.model}，語氣：${tone === "hype" ? "熱血主播" : "幽默損友"}`);
+    let report = await writeWithTools(systemPrompt, userPrompt, tools, runTool, toolLog);
+    logStep("pencil", "AI 完成初稿");
+
+    // Reflection：最多核對 3 次、重寫 2 次
+    const checks = [];
+    let result;
+    for (let round = 1; round <= 3; round++) {
+      result = await checkFacts(report, facts);
+      checks.push(result);
+      if (result.pass) {
+        logStep("circle-check", `第 ${round} 次核對：數字全部正確`, "ok");
+        break;
+      }
+      const li = logStep("alert-triangle", `第 ${round} 次核對：發現 ${result.errors.length} 處錯誤`, "warn");
+      const ul = document.createElement("ul");
+      result.errors.forEach((e) => { const x = document.createElement("li"); x.textContent = e; ul.appendChild(x); });
+      li.appendChild(ul);
+      if (round < 3) {
+        report = await rewrite(systemPrompt, report, result.errors, facts);
+        logStep("refresh", "AI 依照錯誤清單重寫");
+      }
+    }
+
+    // 存到資料庫，所有人都看得到
+    await addDoc(collection(db, "reports"), {
+      type, targetId, tone,
+      text: report.trim(),
+      passed: result.pass,
+      rounds: checks.length,
+      corrections: checks.slice(0, -1).flatMap((c) => c.errors).concat(result.pass ? [] : result.errors),
+      tools: toolLog,
+      model: ai.model,
+      createdMs: Date.now(),
+      createdAt: serverTimestamp()
+    });
+    logStep("device-floppy", "戰報已儲存，所有團員都看得到", "ok");
+  } catch (err) {
+    logStep("x", "失敗：" + (err.code || err.message), "warn");
+  } finally {
+    generating = false;
+    $("rpGenerate").disabled = false;
+  }
+});
+
+$("rpCopy").addEventListener("click", async () => {
+  const text = $("rpText").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("rpCopy").innerHTML = '<i class="ti ti-check"></i> 已複製';
+  } catch {
+    // 舊瀏覽器的備用做法
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    $("rpCopy").innerHTML = '<i class="ti ti-check"></i> 已複製';
+  }
+  setTimeout(() => { $("rpCopy").innerHTML = '<i class="ti ti-copy"></i> 複製到 LINE'; }, 1500);
+});
+
+// 畫面：戰報頁
+function renderReport() {
+  const isSession = state.rpType === "session";
+  const sel = $("rpTarget");
+  sel.innerHTML = "";
+  const options = isSession
+    ? state.sessions.filter((s) => matchesOf(s.id).some(isFinished)).map((s) => [s.id, s.title])
+    : [...state.seasons.map((s) => [s.id, s.name]), ["all", "全部紀錄"]];
+  options.forEach(([v, t]) => {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = t;
+    sel.appendChild(o);
+  });
+  if (!state.rpTarget || !options.some(([v]) => v === state.rpTarget)) {
+    const cur = !isSession && currentSeason();
+    state.rpTarget = cur ? cur.id : (options[0] ? options[0][0] : null);
+  }
+  sel.value = state.rpTarget || "";
+  $("rpTargetIcon").className = "ti " + (isSession ? "ti-list-details" : "ti-flag");
+
+  // 管理員才看得到「產生戰報」
+  $("rpControls").classList.toggle("hidden", !state.user);
+  $("rpGenerate").classList.toggle("hidden", !ai.key);
+  $("rpNoKey").textContent = ai.key ? "" : "這台裝置還沒設定 Groq API Key，請到後台「AI 設定」輸入";
+  $("rpGenerate").innerHTML = `<i class="ti ti-sparkles"></i> 產生${isSession ? "戰報" : "賽季回顧"}`;
+
+  // 顯示這個場次或賽季最新的一篇
+  const report = state.reports.find((r) => r.type === state.rpType && r.targetId === state.rpTarget);
+  $("rpResult").classList.toggle("hidden", !report);
+  $("rpEmpty").classList.toggle("hidden", !!report || !state.rpTarget);
+  if (!report) return;
+
+  const when = new Date(report.createdMs).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  $("rpMeta").textContent = `${report.tone === "hype" ? "熱血主播" : "幽默損友"} · ${report.model} · ${when}`;
+  $("rpText").textContent = report.text;
+
+  const check = $("rpCheck");
+  check.innerHTML = "";
+  const line = document.createElement("div");
+  line.className = report.passed ? "ok" : "warn";
+  line.innerHTML = `<i class="ti ti-${report.passed ? "circle-check" : "alert-triangle"}"></i>`;
+  const t = document.createElement("span");
+  t.textContent = report.passed
+    ? `AI 已核對數字：全部正確（核對 ${report.rounds} 次${report.rounds > 1 ? `，修正 ${report.corrections.length} 處` : ""}）`
+    : `AI 核對後仍有 ${report.corrections.length} 處疑慮，請自行確認`;
+  line.appendChild(t);
+  check.appendChild(line);
+  if (report.tools && report.tools.length) {
+    const tl = document.createElement("div");
+    tl.className = "hint";
+    tl.textContent = "AI 呼叫的工具：" + report.tools.join("、");
+    check.appendChild(tl);
+  }
 }
