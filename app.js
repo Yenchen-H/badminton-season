@@ -1845,8 +1845,11 @@ $("aiSave").addEventListener("click", async () => {
   }
 });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // 呼叫 Groq 的聊天 API（和 OpenAI 的格式一樣）
-async function callGroq(body) {
+// 免費方案有「每分鐘 token 上限」，超過會回傳 429，這時依照 Groq 建議的秒數等待後自動重試
+async function callGroq(body, retries = 3) {
   const res = await fetch(`${GROQ_URL}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${ai.key}` },
@@ -1855,7 +1858,15 @@ async function callGroq(body) {
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try { msg = (await res.json()).error.message; } catch { /* 用預設訊息 */ }
-    if (res.status === 429) msg = "請求太頻繁，請等一分鐘再試（" + msg + "）";
+    if (res.status === 429 && retries > 0) {
+      // 錯誤訊息裡會寫「try again in 2.67s」，取出秒數；找不到就等 10 秒
+      const m = msg.match(/try again in ([\d.]+)(ms|s)/i);
+      const wait = m ? Math.ceil(parseFloat(m[1]) * (m[2] === "ms" ? 1 : 1000)) + 500 : 10000;
+      logStep("clock", `達到 Groq 免費方案每分鐘用量上限，等待 ${Math.ceil(wait / 1000)} 秒後自動重試`, "warn");
+      await sleep(wait);
+      return callGroq(body, retries - 1);
+    }
+    if (res.status === 429) msg = "Groq 每分鐘用量已達上限，請等一分鐘再試";
     throw new Error(msg);
   }
   return (await res.json()).choices[0].message;
