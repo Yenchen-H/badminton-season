@@ -2121,13 +2121,24 @@ async function writeWithTools(systemPrompt, userPrompt, tools, runTool, toolLog)
     { role: "system", content: systemPrompt },
     { role: "user", content: userPrompt }
   ];
-  for (let round = 0; round < 6; round++) {
-    const msg = await callGroq({
-      messages,
-      tools,
-      tool_choice: round === 0 ? "required" : "auto",   // 第一輪強制先查資料
-      temperature: 0.8
-    });
+  for (let round = 0; round < 8; round++) {
+    let msg = null;
+    // 模型偶爾會產生格式錯誤的工具參數，Groq 會直接回傳錯誤，所以失敗時降溫重試
+    for (let attempt = 0; attempt < 3 && !msg; attempt++) {
+      try {
+        msg = await callGroq({
+          messages,
+          tools,
+          tool_choice: round === 0 ? "required" : "auto",   // 第一輪強制先查資料
+          parallel_tool_calls: false,                         // 一次只呼叫一個工具，比較不容易出錯
+          temperature: attempt === 0 ? 0.8 : 0.3
+        });
+      } catch (err) {
+        const isToolFormat = /tool call|tool_use_failed|parse/i.test(err.message);
+        if (!isToolFormat || attempt === 2) throw err;
+        logStep("refresh", `工具呼叫格式錯誤，重試第 ${attempt + 1} 次`, "warn");
+      }
+    }
     if (!msg.tool_calls || msg.tool_calls.length === 0) {
       return msg.content || "";
     }
