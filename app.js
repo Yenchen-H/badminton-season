@@ -3,12 +3,13 @@
 // 步驟 4：畫面框架、分頁切換、管理員登入、成員管理
 // 步驟 5：場次（標題、日期）、出席勾選、智慧分組、各場地分開排賽、輸入比分
 //        頭像（上傳照片或文字頭像）、今日上場次數徽章、響應式版面
+// 步驟 6：賽季管理、排行榜、歷史紀錄、管理員修改／刪除比分
 // =====================================================
 
 // ---------- 1. 載入 Firebase ----------
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
-  getFirestore, collection, addDoc, updateDoc, deleteDoc, doc,
+  getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, writeBatch,
   onSnapshot, query, orderBy, where, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import {
@@ -54,7 +55,11 @@ const state = {
   sessions: [],         // 所有場次
   currentId: null,      // 目前正在看的場次 ID
   pinned: false,        // 使用者是否手動選了某個場次
+  allMatches: [],       // 所有場次的所有比賽
   matches: [],          // 目前場次的所有比賽
+  seasons: [],          // 所有賽季
+  rankSeason: null,     // 排行榜正在看的賽季 ID（"all" 代表全部）
+  historyId: null,      // 歷史頁正在看的場次 ID
   mode: "view",         // "view" 看比賽、"new" 新增場次、"edit" 編輯場次
   selected: new Set()   // 出席勾選畫面中，目前被選取的人
 };
@@ -64,7 +69,7 @@ function currentSession() {
 }
 
 // ---------- 4. 前台：分頁切換 ----------
-const viewTitles = { today: "今日", rank: "排行榜", analysis: "個人分析", report: "AI 戰報" };
+const viewTitles = { today: "今日", rank: "排行榜", analysis: "個人分析", report: "AI 戰報", history: "歷史紀錄" };
 
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -142,6 +147,7 @@ onAuthStateChanged(auth, (user) => {
   $("adminEmail").textContent = user ? user.email : "";
   if (!user) showAdmin(false);
   renderToday();
+  renderHistory();
 });
 
 // =====================================================
@@ -222,7 +228,7 @@ const membersQuery = query(collection(db, "members"), orderBy("createdAt"));
 onSnapshot(membersQuery, (snapshot) => {
   state.members = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
   renderAdminMembers();
-  renderToday();
+  renderAll();
 });
 
 function activeMembers() {
@@ -377,30 +383,32 @@ onSnapshot(collection(db, "sessions"), (snap) => {
     selectSession(state.sessions.length ? state.sessions[0].id : null, false);
   }
   if (state.mode === "view" && state.sessions.length === 0) state.mode = "new";
-  renderToday();
+  renderAll();
 });
 
-// ---------- 場次：切換，並重新監聽這個場次的比賽 ----------
-let unsubscribeMatches = null;
+// ---------- 比賽：一次監聽所有比賽，各頁面再自己篩選 ----------
+onSnapshot(collection(db, "matches"), (snap) => {
+  state.allMatches = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((m) => m.sessionId)                  // 舊版測試資料沒有場次，略過
+    .sort((a, b) => a.seq - b.seq);
+  refreshCurrentMatches();
+  renderAll();
+});
 
+function matchesOf(sessionId) {
+  return state.allMatches.filter((m) => m.sessionId === sessionId);
+}
+
+function refreshCurrentMatches() {
+  state.matches = state.currentId ? matchesOf(state.currentId) : [];
+}
+
+// ---------- 場次：切換 ----------
 function selectSession(id, pinned) {
   if (pinned !== undefined) state.pinned = pinned;
-  if (id === state.currentId) return;
   state.currentId = id;
-  state.matches = [];
-  if (unsubscribeMatches) unsubscribeMatches();
-  unsubscribeMatches = null;
-  if (!id) return;
-
-  unsubscribeMatches = onSnapshot(
-    query(collection(db, "matches"), where("sessionId", "==", id)),
-    (snap) => {
-      state.matches = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => a.seq - b.seq);
-      renderToday();
-    }
-  );
+  refreshCurrentMatches();
 }
 
 $("sessionSelect").addEventListener("change", (e) => {
@@ -884,4 +892,408 @@ function renderLive() {
     row.append(tag, ta, sc, tb);
     doneBox.appendChild(row);
   });
+}
+
+// =====================================================
+// 步驟 6：賽季
+// =====================================================
+
+const WIN_PTS = 2;   // 勝隊每人得幾分
+
+onSnapshot(collection(db, "seasons"), (snap) => {
+  state.seasons = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => b.startDate.localeCompare(a.startDate));
+  renderAdminSeasons();
+  renderRank();
+});
+
+// 目前的賽季：今天落在區間內的那一季；都沒有的話用最新的一季
+function currentSeason() {
+  const t = todayStr();
+  return state.seasons.find((s) => s.startDate <= t && t <= s.endDate) || state.seasons[0] || null;
+}
+
+// ---------- 後台：建立／編輯賽季 ----------
+let editingSeasonId = null;
+
+function resetSeasonForm() {
+  editingSeasonId = null;
+  $("seasonName").value = "";
+  $("seasonStart").value = todayStr();
+  $("seasonEnd").value = "";
+  $("seasonFormTitle").textContent = "建立新賽季";
+  $("seasonSave").textContent = "建立賽季";
+  $("seasonCancel").classList.add("hidden");
+}
+resetSeasonForm();
+
+$("seasonCancel").addEventListener("click", resetSeasonForm);
+
+$("seasonSave").addEventListener("click", async () => {
+  const name = $("seasonName").value.trim();
+  const startDate = $("seasonStart").value;
+  const endDate = $("seasonEnd").value;
+  if (!name || !startDate || !endDate) {
+    alert("請填寫賽季名稱、開始日和結束日");
+    return;
+  }
+  if (startDate > endDate) {
+    alert("結束日不能早於開始日");
+    return;
+  }
+  try {
+    if (editingSeasonId) {
+      await updateDoc(doc(db, "seasons", editingSeasonId), { name, startDate, endDate });
+    } else {
+      await addDoc(collection(db, "seasons"), { name, startDate, endDate, createdAt: serverTimestamp() });
+    }
+    resetSeasonForm();
+  } catch (err) {
+    alert("儲存失敗：" + err.code);
+  }
+});
+
+function renderAdminSeasons() {
+  const list = $("seasonList");
+  list.innerHTML = "";
+  if (state.seasons.length === 0) {
+    list.innerHTML = '<p class="hint">還沒有賽季，從上方建立第一個吧</p>';
+    return;
+  }
+  const cur = currentSeason();
+  state.seasons.forEach((se) => {
+    const row = document.createElement("div");
+    row.className = "list-row";
+    const left = document.createElement("div");
+    const name = document.createElement("div");
+    name.textContent = se.name + (cur && cur.id === se.id ? "（目前賽季）" : "");
+    const range = document.createElement("div");
+    range.className = "hint";
+    range.style.margin = "0";
+    range.textContent = `${se.startDate} ～ ${se.endDate}`;
+    left.append(name, range);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const editBtn = document.createElement("button");
+    editBtn.className = "icon-btn";
+    editBtn.innerHTML = '<i class="ti ti-edit"></i>';
+    editBtn.setAttribute("aria-label", "編輯");
+    editBtn.addEventListener("click", () => {
+      editingSeasonId = se.id;
+      $("seasonName").value = se.name;
+      $("seasonStart").value = se.startDate;
+      $("seasonEnd").value = se.endDate;
+      $("seasonFormTitle").textContent = "編輯賽季";
+      $("seasonSave").textContent = "儲存";
+      $("seasonCancel").classList.remove("hidden");
+    });
+    const delBtn = document.createElement("button");
+    delBtn.className = "icon-btn del";
+    delBtn.innerHTML = '<i class="ti ti-trash"></i>';
+    delBtn.setAttribute("aria-label", "刪除");
+    delBtn.addEventListener("click", async () => {
+      if (!confirm(`確定要刪除賽季「${se.name}」嗎？\n（比賽紀錄不會被刪除）`)) return;
+      try {
+        await deleteDoc(doc(db, "seasons", se.id));
+      } catch (err) {
+        alert("刪除失敗：" + err.code);
+      }
+    });
+    actions.append(editBtn, delBtn);
+    row.append(left, actions);
+    list.appendChild(row);
+  });
+}
+
+// =====================================================
+// 步驟 6：排行榜
+// =====================================================
+
+// 從一堆比賽算出每個人的積分、勝場、敗場、勝率
+function computeTable(matches) {
+  const table = {};
+  const row = (id) => (table[id] = table[id] || { id, points: 0, wins: 0, losses: 0 });
+  matches.filter(isFinished).forEach((m) => {
+    const aWin = m.scoreA > m.scoreB;
+    const winners = aWin ? m.teamA : m.teamB;
+    const losers = aWin ? m.teamB : m.teamA;
+    winners.forEach((id) => { row(id).wins++; row(id).points += WIN_PTS; });
+    losers.forEach((id) => { row(id).losses++; });
+  });
+  return Object.values(table)
+    .map((r) => ({ ...r, games: r.wins + r.losses, rate: r.wins / (r.wins + r.losses) }))
+    .sort((a, b) => b.points - a.points || b.rate - a.rate || a.games - b.games);
+}
+
+// 某個賽季（或全部）的比賽
+function matchesInSeason(seasonId) {
+  if (seasonId === "all") return state.allMatches;
+  const se = state.seasons.find((s) => s.id === seasonId);
+  if (!se) return [];
+  return state.allMatches.filter((m) => se.startDate <= m.date && m.date <= se.endDate);
+}
+
+$("seasonSelect").addEventListener("change", (e) => {
+  state.rankSeason = e.target.value;
+  renderRank();
+});
+
+function renderRank() {
+  // 下拉選單：各賽季＋全部紀錄
+  const sel = $("seasonSelect");
+  sel.innerHTML = "";
+  state.seasons.forEach((se) => {
+    const opt = document.createElement("option");
+    opt.value = se.id;
+    opt.textContent = se.name;
+    sel.appendChild(opt);
+  });
+  const all = document.createElement("option");
+  all.value = "all";
+  all.textContent = "全部紀錄";
+  sel.appendChild(all);
+
+  if (!state.rankSeason || (state.rankSeason !== "all" && !state.seasons.some((s) => s.id === state.rankSeason))) {
+    const cur = currentSeason();
+    state.rankSeason = cur ? cur.id : "all";
+  }
+  sel.value = state.rankSeason;
+
+  const matches = matchesInSeason(state.rankSeason);
+  const sessionCount = new Set(matches.map((m) => m.sessionId)).size;
+  const finished = matches.filter(isFinished).length;
+  const se = state.seasons.find((s) => s.id === state.rankSeason);
+  $("rankInfo").textContent = (se ? `${se.startDate} ～ ${se.endDate} · ` : "") +
+    `共 ${sessionCount} 個場次、${finished} 場比賽`;
+
+  const list = $("rankList");
+  list.innerHTML = "";
+  const table = computeTable(matches);
+  if (table.length === 0) {
+    list.innerHTML = '<p class="hint" style="padding:12px 0">這段期間還沒有比賽紀錄</p>';
+    return;
+  }
+
+  table.forEach((r, i) => {
+    const row = document.createElement("div");
+    row.className = "rank-line" + (i === 0 ? " first" : "");
+
+    const rk = document.createElement("span");
+    rk.className = "rk mono";
+    rk.textContent = i + 1;
+
+    const who = document.createElement("span");
+    who.className = "who";
+    const nm = document.createElement("span");
+    nm.textContent = nameOf(r.id);
+    who.append(avatarEl(r.id, 32), nm);
+
+    const pts = document.createElement("span");
+    pts.className = "pts mono r";
+    pts.textContent = r.points;
+
+    const rate = document.createElement("span");
+    rate.className = "rate r";
+    const pct = Math.round(r.rate * 100);
+    rate.innerHTML = `<span class="mono">${pct}%</span><span class="rec">${r.wins}勝${r.losses}敗</span><span class="bar"><span style="width:${pct}%"></span></span>`;
+
+    row.append(rk, who, pts, rate);
+    list.appendChild(row);
+  });
+}
+
+// =====================================================
+// 步驟 6：歷史紀錄
+// =====================================================
+
+$("historyBack").addEventListener("click", () => {
+  state.historyId = null;
+  renderHistory();
+});
+
+function renderHistory() {
+  const showDetail = state.historyId && state.sessions.some((s) => s.id === state.historyId);
+  $("historyList").classList.toggle("hidden", showDetail);
+  $("historyDetail").classList.toggle("hidden", !showDetail);
+  if (showDetail) renderHistoryDetail();
+  else renderHistoryList();
+}
+
+function renderHistoryList() {
+  const box = $("historyList");
+  box.innerHTML = "";
+  if (state.sessions.length === 0) {
+    box.innerHTML = '<div class="card empty"><i class="ti ti-history"></i><p>還沒有任何場次</p></div>';
+    return;
+  }
+  state.sessions.forEach((s) => {
+    const ms = matchesOf(s.id);
+    const finished = ms.filter(isFinished).length;
+    const top = computeTable(ms)[0];
+
+    const card = document.createElement("button");
+    card.className = "card history-item";
+    const left = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "hi-title";
+    title.textContent = s.title;
+    const info = document.createElement("div");
+    info.className = "hint";
+    info.style.margin = "2px 0 0";
+    info.textContent = `${dateLabel(s.date)} · ${s.attendees.length} 人 · ${finished} 場`;
+    left.append(title, info);
+
+    const right = document.createElement("div");
+    right.className = "hi-mvp";
+    if (top) {
+      const lab = document.createElement("span");
+      lab.className = "hint";
+      lab.style.margin = "0";
+      lab.textContent = "MVP";
+      right.append(lab, avatarEl(top.id, 30));
+    }
+    card.append(left, right);
+    card.addEventListener("click", () => {
+      state.historyId = s.id;
+      renderHistory();
+      window.scrollTo(0, 0);
+    });
+    box.appendChild(card);
+  });
+}
+
+function renderHistoryDetail() {
+  const s = state.sessions.find((x) => x.id === state.historyId);
+  const ms = matchesOf(s.id);
+  $("hdTitle").textContent = s.title;
+  $("hdInfo").textContent = `${dateLabel(s.date)} · 出席 ${s.attendees.length} 人 · ${ms.filter(isFinished).length} 場比賽`;
+
+  // 當天排名
+  const rankBox = $("hdRank");
+  rankBox.innerHTML = "";
+  const table = computeTable(ms);
+  if (table.length === 0) rankBox.innerHTML = '<p class="hint">沒有完成的比賽</p>';
+  table.forEach((r, i) => {
+    const row = document.createElement("div");
+    row.className = "rank-row";
+    const left = document.createElement("span");
+    left.className = "who";
+    const rk = document.createElement("span");
+    rk.className = "rk mono";
+    rk.textContent = i + 1;
+    const nm = document.createElement("span");
+    nm.textContent = nameOf(r.id);
+    left.append(rk, avatarEl(r.id, 24), nm);
+    const right = document.createElement("span");
+    right.className = "mono muted";
+    right.textContent = `${r.wins} 勝 ${r.losses} 敗 · +${r.points}`;
+    row.append(left, right);
+    rankBox.appendChild(row);
+  });
+
+  // 所有比賽
+  const box = $("hdMatches");
+  box.innerHTML = "";
+  const counter = {};
+  ms.forEach((m) => {
+    counter[m.court] = (counter[m.court] || 0) + 1;
+    box.appendChild(historyMatchRow(m, `${m.court}${counter[m.court]}`));
+  });
+  if (ms.length === 0) box.innerHTML = '<p class="hint">沒有比賽紀錄</p>';
+
+  $("hdDelete").classList.toggle("hidden", !state.user);
+}
+
+// 一場比賽的列；管理員多了編輯、刪除按鈕
+function historyMatchRow(m, label) {
+  const row = document.createElement("div");
+  row.className = "done-row hist";
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = label;
+
+  const fin = isFinished(m);
+  const aWin = fin && m.scoreA > m.scoreB;
+  const ta = document.createElement("span");
+  ta.textContent = m.teamA.map(nameOf).join("、");
+  if (fin && aWin) ta.classList.add("win");
+  const sc = document.createElement("span");
+  sc.className = "sc mono";
+  sc.textContent = fin ? `${m.scoreA}:${m.scoreB}` : "未完成";
+  const tb = document.createElement("span");
+  tb.className = "r";
+  tb.textContent = m.teamB.map(nameOf).join("、");
+  if (fin && !aWin) tb.classList.add("win");
+  row.append(tag, ta, sc, tb);
+
+  if (state.user) {
+    const actions = document.createElement("span");
+    actions.className = "actions";
+    const editBtn = document.createElement("button");
+    editBtn.className = "icon-btn";
+    editBtn.innerHTML = '<i class="ti ti-edit"></i>';
+    editBtn.setAttribute("aria-label", "修改比分");
+    editBtn.addEventListener("click", () => {
+      const box = document.createElement("span");
+      box.className = "score-box small";
+      box.innerHTML = '<input type="number" inputmode="numeric" min="0" max="99"><span>:</span><input type="number" inputmode="numeric" min="0" max="99">';
+      const [inA, inB] = box.querySelectorAll("input");
+      inA.value = fin ? m.scoreA : "";
+      inB.value = fin ? m.scoreB : "";
+      sc.replaceWith(box);
+      const msg = document.createElement("p");
+      msg.className = "error";
+      const save = document.createElement("button");
+      save.className = "btn primary small";
+      save.textContent = "儲存";
+      save.addEventListener("click", () => saveScore(m.id, inA, inB, msg));
+      actions.replaceChildren(save);
+      row.after(msg);
+      inA.focus();
+    });
+    const delBtn = document.createElement("button");
+    delBtn.className = "icon-btn del";
+    delBtn.innerHTML = '<i class="ti ti-trash"></i>';
+    delBtn.setAttribute("aria-label", "刪除比賽");
+    delBtn.addEventListener("click", async () => {
+      if (!confirm("確定要刪除這場比賽嗎？積分會重新計算。")) return;
+      try {
+        await deleteDoc(doc(db, "matches", m.id));
+      } catch (err) {
+        alert("刪除失敗：" + err.code);
+      }
+    });
+    actions.append(editBtn, delBtn);
+    row.appendChild(actions);
+  }
+  return row;
+}
+
+// 刪除整個場次：場次本身＋它的所有比賽，用 batch 一次完成
+$("hdDelete").addEventListener("click", async () => {
+  const s = state.sessions.find((x) => x.id === state.historyId);
+  if (!s) return;
+  const ms = matchesOf(s.id);
+  if (!confirm(`確定要刪除「${s.title}」嗎？\n這個場次的 ${ms.length} 場比賽也會一起刪除，無法復原。`)) return;
+  try {
+    const batch = writeBatch(db);
+    ms.forEach((m) => batch.delete(doc(db, "matches", m.id)));
+    batch.delete(doc(db, "sessions", s.id));
+    await batch.commit();
+    state.historyId = null;
+    if (state.currentId === s.id) state.pinned = false;
+  } catch (err) {
+    alert("刪除失敗：" + err.code);
+  }
+});
+
+// =====================================================
+// 全部重畫
+// =====================================================
+function renderAll() {
+  renderToday();
+  renderRank();
+  renderHistory();
 }

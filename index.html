@@ -80,10 +80,19 @@
       </section>
 
       <section class="view hidden" id="view-rank">
-        <div class="card empty">
-          <i class="ti ti-trophy"></i>
-          <p>排行榜將在步驟 6 加入</p>
+        <div class="session-bar">
+          <i class="ti ti-flag"></i>
+          <select id="seasonSelect" aria-label="切換賽季"></select>
+          <i class="ti ti-chevron-down"></i>
         </div>
+        <p class="hint" id="rankInfo"></p>
+        <div class="card rank-table">
+          <div class="rank-head">
+            <span></span><span>選手</span><span class="r">積分</span><span class="r">勝率</span>
+          </div>
+          <div id="rankList"></div>
+        </div>
+        <p class="hint">勝隊每人 +2 分；同分時勝率高者在前</p>
       </section>
 
       <section class="view hidden" id="view-analysis">
@@ -99,6 +108,27 @@
           <p>AI 戰報將在步驟 8 加入</p>
         </div>
       </section>
+
+      <section class="view hidden" id="view-history">
+        <!-- 場次列表 -->
+        <div id="historyList"></div>
+
+        <!-- 單一場次詳細 -->
+        <div id="historyDetail" class="hidden">
+          <button class="btn small" id="historyBack"><i class="ti ti-arrow-left"></i> 返回列表</button>
+          <h2 class="form-title" id="hdTitle" style="margin-top:14px"></h2>
+          <p class="hint" id="hdInfo"></p>
+          <div class="card">
+            <h3>當天排名</h3>
+            <div id="hdRank"></div>
+          </div>
+          <div class="card">
+            <h3>所有比賽</h3>
+            <div id="hdMatches"></div>
+          </div>
+          <button class="btn danger hidden" id="hdDelete"><i class="ti ti-trash"></i> 刪除整個場次</button>
+        </div>
+      </section>
     </main>
 
     <nav class="tabbar">
@@ -107,6 +137,7 @@
       <button class="tab" data-view="rank"><i class="ti ti-trophy"></i>排行</button>
       <button class="tab" data-view="analysis"><i class="ti ti-chart-bar"></i>分析</button>
       <button class="tab" data-view="report"><i class="ti ti-news"></i>戰報</button>
+      <button class="tab" data-view="history"><i class="ti ti-history"></i>歷史</button>
     </nav>
   </div>
 
@@ -138,10 +169,20 @@
       </section>
 
       <section class="admin-view hidden" id="admin-seasons">
-        <div class="card empty">
-          <i class="ti ti-flag"></i>
-          <p>賽季管理將在步驟 6 加入</p>
+        <div class="card">
+          <h3 id="seasonFormTitle">建立新賽季</h3>
+          <div class="form-grid season-form">
+            <label>賽季名稱<input id="seasonName" maxlength="30" placeholder="2026 冬季賽"></label>
+            <label>開始日<input type="date" id="seasonStart"></label>
+            <label>結束日<input type="date" id="seasonEnd"></label>
+          </div>
+          <div class="row-btns">
+            <button class="btn hidden" id="seasonCancel">取消</button>
+            <button class="btn primary" id="seasonSave">建立賽季</button>
+          </div>
         </div>
+        <div class="card list" id="seasonList"></div>
+        <p class="hint">排行榜只計算賽季期間內的比賽。日期區間不要重疊。</p>
       </section>
 
       <section class="admin-view hidden" id="admin-ai">
