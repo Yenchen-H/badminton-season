@@ -11,7 +11,7 @@
 // ---------- 1. 載入 Firebase ----------
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
-  getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, writeBatch,
+  getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, writeBatch, getDoc, setDoc,
   onSnapshot, query, orderBy, where, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import {
@@ -150,7 +150,7 @@ onAuthStateChanged(auth, (user) => {
   if (!user) showAdmin(false);
   renderToday();
   renderHistory();
-  renderReport();
+  loadAiConfig();
 });
 
 // =====================================================
@@ -1743,21 +1743,38 @@ function modelRank(id) {
   return i < 0 ? 99 : i;
 }
 
-// localStorage 在某些瀏覽器（例如無痕模式）可能不能用，所以包在 try 裡
-function getLocal(key, fallback = "") {
-  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
-}
-function setLocal(key, value) {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch { /* 存不了就算了 */ }
+// API Key 存在 Firestore 的 config/ai，安全規則設定為「只有管理員能讀寫」
+// 所以任何裝置只要登入管理員就能使用，一般團員讀不到
+const ai = { key: "", model: DEFAULT_MODEL };
+const AI_DOC = () => doc(db, "config", "ai");
+
+async function loadAiConfig() {
+  $("aiStatus").textContent = "";
+  if (!state.user) {
+    ai.key = "";
+    ai.model = DEFAULT_MODEL;
+  } else {
+    try {
+      const snap = await getDoc(AI_DOC());
+      const d = snap.exists() ? snap.data() : {};
+      ai.key = d.groqKey || "";
+      ai.model = d.model || DEFAULT_MODEL;
+    } catch (err) {
+      ai.key = "";
+      $("aiStatus").textContent = "讀取 AI 設定失敗：" + err.code + "（請確認已加上 config 的安全規則）";
+    }
+  }
+  $("aiKey").value = ai.key;
+  fillModelSelect([]);
+  if (state.user && !$("aiStatus").textContent.startsWith("讀取")) {
+    $("aiStatus").textContent = ai.key ? "已設定 Key（存在雲端，只有管理員讀得到）" : "尚未設定 Key";
+  }
+  renderReport();
 }
 
-const ai = {
-  key: getLocal("groqKey"),
-  model: getLocal("groqModel", DEFAULT_MODEL)
-};
+async function saveAiConfig() {
+  await setDoc(AI_DOC(), { groqKey: ai.key, model: ai.model, updatedAt: serverTimestamp() });
+}
 
 function fillModelSelect(models) {
   const sel = $("aiModel");
@@ -1773,24 +1790,27 @@ function fillModelSelect(models) {
   sel.value = ai.model;
 }
 
-$("aiKey").value = ai.key;
 fillModelSelect([]);
-$("aiStatus").textContent = ai.key ? "這台裝置已設定 Key" : "尚未設定 Key";
 
 $("aiKeyToggle").addEventListener("click", () => {
   $("aiKey").type = $("aiKey").type === "password" ? "text" : "password";
 });
 
-$("aiModel").addEventListener("change", (e) => {
+$("aiModel").addEventListener("change", async (e) => {
   ai.model = e.target.value;
-  setLocal("groqModel", ai.model);
+  try { await saveAiConfig(); } catch (err) { $("aiStatus").textContent = "儲存失敗：" + err.code; }
 });
 
-$("aiClear").addEventListener("click", () => {
+$("aiClear").addEventListener("click", async () => {
+  if (!confirm("確定要清除 Key 嗎？所有裝置都會無法產生戰報。")) return;
   ai.key = "";
-  setLocal("groqKey", "");
   $("aiKey").value = "";
-  $("aiStatus").textContent = "已清除這台裝置的 Key";
+  try {
+    await saveAiConfig();
+    $("aiStatus").textContent = "已清除 Key";
+  } catch (err) {
+    $("aiStatus").textContent = "清除失敗：" + err.code;
+  }
   renderReport();
 });
 
@@ -1812,17 +1832,16 @@ $("aiSave").addEventListener("click", async () => {
       .filter((id) => !/whisper|tts|guard|playai|orpheus|prompt|compound|allam/i.test(id))
       .sort((a, b) => modelRank(a) - modelRank(b) || a.localeCompare(b));
     ai.key = key;
-    setLocal("groqKey", key);
     // 目前選的模型不在清單裡（或被排除），就改用最適合的那一個
     if (!chatModels.includes(ai.model)) {
       ai.model = chatModels[0] || DEFAULT_MODEL;
-      setLocal("groqModel", ai.model);
     }
+    await saveAiConfig();
     fillModelSelect(chatModels);
     $("aiStatus").textContent = `連線成功，可用模型 ${chatModels.length} 個`;
     renderReport();
   } catch (err) {
-    $("aiStatus").textContent = "連線失敗：" + (err.message === "Failed to fetch" ? "網路錯誤或瀏覽器擋下請求" : err.message);
+    $("aiStatus").textContent = "連線失敗：" + (err.code ? "儲存到雲端失敗（" + err.code + "）" : err.message === "Failed to fetch" ? "網路錯誤或瀏覽器擋下請求" : err.message);
   }
 });
 
@@ -2274,6 +2293,16 @@ $("rpGenerate").addEventListener("click", async () => {
   }
 });
 
+$("rpDelete").addEventListener("click", async () => {
+  const id = $("rpResult").dataset.reportId;
+  if (!id || !confirm("確定要刪除這篇戰報嗎？刪除後會顯示前一篇（如果有的話）。")) return;
+  try {
+    await deleteDoc(doc(db, "reports", id));
+  } catch (err) {
+    alert("刪除失敗：" + err.code);
+  }
+});
+
 $("rpCopy").addEventListener("click", async () => {
   const text = $("rpText").textContent;
   try {
@@ -2324,6 +2353,11 @@ function renderReport() {
   $("rpResult").classList.toggle("hidden", !report);
   $("rpEmpty").classList.toggle("hidden", !!report || !state.rpTarget);
   if (!report) return;
+
+  $("rpResult").dataset.reportId = report.id;
+  $("rpDelete").classList.toggle("hidden", !state.user);
+  const versions = state.reports.filter((r) => r.type === state.rpType && r.targetId === state.rpTarget).length;
+  $("rpVersions").textContent = versions > 1 ? `共 ${versions} 篇，顯示最新的一篇` : "";
 
   const when = new Date(report.createdMs).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   $("rpMeta").textContent = `${report.tone === "hype" ? "熱血主播" : "幽默損友"} · ${report.model} · ${when}`;

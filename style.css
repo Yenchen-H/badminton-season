@@ -364,6 +364,9 @@ input[type="date"] { color-scheme: dark; }
   border-radius: 8px; padding: 10px 12px; font-size: 15px; font-family: inherit;
 }
 #view-report { max-width: 720px; }
+.rp-actions { align-items: center; }
+.rp-actions .hint { flex: 1; margin: 0; }
+.btn.danger-text { color: var(--danger); }
 
 /* ===== 21. 響應式：平板（768px 以上） ===== */
 @media (min-width: 768px) {

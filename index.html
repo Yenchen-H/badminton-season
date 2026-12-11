@@ -178,7 +178,9 @@
           <div class="rp-meta" id="rpMeta"></div>
           <div class="rp-text" id="rpText"></div>
           <div class="rp-check" id="rpCheck"></div>
-          <div class="row-btns">
+          <div class="row-btns rp-actions">
+            <span class="hint" id="rpVersions"></span>
+            <button class="btn danger-text hidden" id="rpDelete"><i class="ti ti-trash"></i> 刪除</button>
             <button class="btn" id="rpCopy"><i class="ti ti-copy"></i> 複製到 LINE</button>
           </div>
         </div>
@@ -282,7 +284,7 @@
       <section class="admin-view hidden" id="admin-ai">
         <div class="card">
           <h3>Groq API Key</h3>
-          <p class="hint" style="margin-top:0">Key 只存在這台裝置的瀏覽器裡，不會上傳到雲端或 GitHub。換裝置要重新輸入。</p>
+          <p class="hint" style="margin-top:0">Key 存在雲端資料庫，安全規則設定為只有管理員能讀取。任何裝置登入管理員即可使用，一般團員看不到。</p>
           <div class="row-input">
             <input type="password" id="aiKey" placeholder="gsk_..." autocomplete="off">
             <button class="btn" id="aiKeyToggle" aria-label="顯示或隱藏"><i class="ti ti-eye"></i></button>
