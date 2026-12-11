@@ -1727,6 +1727,22 @@ function renderTrendChart(st, matches) {
 const GROQ_URL = "https://api.groq.com/openai/v1";
 const DEFAULT_MODEL = "llama-3.3-70b-versatile";
 
+// 適合寫中文戰報、支援 Tool Use 的模型，越前面越優先
+const PREFERRED_MODELS = [
+  "llama-3.3-70b-versatile",
+  "openai/gpt-oss-120b",
+  "moonshotai/kimi-k2",
+  "qwen/qwen3",
+  "meta-llama/llama-4-maverick",
+  "meta-llama/llama-4-scout",
+  "openai/gpt-oss-20b",
+  "llama-3.1-8b-instant"
+];
+function modelRank(id) {
+  const i = PREFERRED_MODELS.findIndex((p) => id.startsWith(p));
+  return i < 0 ? 99 : i;
+}
+
 // localStorage 在某些瀏覽器（例如無痕模式）可能不能用，所以包在 try 裡
 function getLocal(key, fallback = "") {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
@@ -1790,14 +1806,16 @@ $("aiSave").addEventListener("click", async () => {
     const res = await fetch(`${GROQ_URL}/models`, { headers: { Authorization: `Bearer ${key}` } });
     if (!res.ok) throw new Error(res.status === 401 ? "Key 無效" : `HTTP ${res.status}`);
     const data = await res.json();
+    // 排除：語音、安全過濾、不支援自訂工具（compound）、非中文取向（allam）的模型
     const chatModels = data.data
       .map((m) => m.id)
-      .filter((id) => !/whisper|tts|guard|playai|orpheus|prompt/i.test(id))
-      .sort();
+      .filter((id) => !/whisper|tts|guard|playai|orpheus|prompt|compound|allam/i.test(id))
+      .sort((a, b) => modelRank(a) - modelRank(b) || a.localeCompare(b));
     ai.key = key;
     setLocal("groqKey", key);
+    // 目前選的模型不在清單裡（或被排除），就改用最適合的那一個
     if (!chatModels.includes(ai.model)) {
-      ai.model = chatModels.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : chatModels[0];
+      ai.model = chatModels[0] || DEFAULT_MODEL;
       setLocal("groqModel", ai.model);
     }
     fillModelSelect(chatModels);
