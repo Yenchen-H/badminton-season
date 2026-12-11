@@ -23,12 +23,43 @@
 
     <main>
       <section class="view" id="view-today">
-        <div class="card empty">
-          <i class="ti ti-calendar-event"></i>
-          <p>出席勾選與分組功能將在步驟 5 加入</p>
+
+        <!-- 5-A 出席勾選 -->
+        <div id="todaySetup">
+          <p class="hint">點選今天有來的人</p>
+          <div class="chips" id="attendChips"></div>
+          <div class="card summary">
+            <span>已選 <b class="neon mono" id="selCount">0</b> 人</span>
+            <span class="muted" id="courtInfo">至少需要 4 人</span>
+          </div>
+          <div class="row-btns">
+            <button class="btn hidden" id="cancelEditBtn">取消</button>
+            <button class="btn primary" id="startBtn">開始分組</button>
+          </div>
         </div>
-        <p class="hint">目前成員：<span id="todayMemberCount">0</span> 人</p>
-        <div class="chips" id="todayMembers"></div>
+
+        <!-- 5-B 比賽進行中 -->
+        <div id="todayLive" class="hidden">
+          <div class="live-bar">
+            <button class="btn small" id="editAttendBtn"><i class="ti ti-users"></i> 編輯出席</button>
+            <button class="btn primary" id="nextBtn"><i class="ti ti-player-play"></i> 排下一場</button>
+          </div>
+
+          <div class="today-grid">
+            <div class="courts" id="courts"></div>
+
+            <div class="card side" id="tonightCard">
+              <h3>今晚即時排行</h3>
+              <div id="tonightRank"></div>
+              <p class="hint" id="restInfo"></p>
+            </div>
+
+            <div class="card done" id="doneCard">
+              <h3>今晚已完成</h3>
+              <div id="doneList"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="view hidden" id="view-rank">
@@ -54,6 +85,7 @@
     </main>
 
     <nav class="tabbar">
+      <div class="brand"><i class="ti ti-ball-tennis"></i> 羽球團</div>
       <button class="tab active" data-view="today"><i class="ti ti-calendar"></i>今日</button>
       <button class="tab" data-view="rank"><i class="ti ti-trophy"></i>排行</button>
       <button class="tab" data-view="analysis"><i class="ti ti-chart-bar"></i>分析</button>
