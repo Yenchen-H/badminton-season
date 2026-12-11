@@ -1297,3 +1297,159 @@ function renderAll() {
   renderRank();
   renderHistory();
 }
+
+// =====================================================
+// 匯入舊版羽球積分板的備份
+// =====================================================
+
+let importPlan = null;   // 解析好、等待確認的匯入計畫
+
+$("importPick").addEventListener("click", () => $("importFile").click());
+
+$("importFile").addEventListener("change", async () => {
+  const file = $("importFile").files[0];
+  $("importFile").value = "";
+  if (!file) return;
+  $("importResult").textContent = "";
+  try {
+    const data = JSON.parse(await file.text());
+    importPlan = buildImportPlan(data);
+    showImportPreview(importPlan);
+  } catch (err) {
+    importPlan = null;
+    $("importPreview").classList.add("hidden");
+    $("importResult").textContent = "讀取失敗：" + (err.message || err);
+  }
+});
+
+$("importCancel").addEventListener("click", () => {
+  importPlan = null;
+  $("importPreview").classList.add("hidden");
+});
+
+// 比分是否有填（舊版的比分是文字，空白代表沒打）
+function hasScore(m) {
+  return String(m.scoreA ?? "").trim() !== "" && String(m.scoreB ?? "").trim() !== "";
+}
+
+// 第一步：只分析、不寫入，先算出「要匯入什麼」
+function buildImportPlan(data) {
+  if (!data || !Array.isArray(data.sessions)) {
+    throw new Error("這不是舊版積分板的備份檔（找不到 sessions）");
+  }
+
+  // 已經匯入過的場次（用舊版 ID 判斷）
+  const imported = new Set(state.sessions.map((s) => s.importId).filter(Boolean));
+
+  const sessions = [];
+  const skipped = { already: 0, noScore: [] };
+  const names = new Set();
+
+  data.sessions.forEach((s) => {
+    if (imported.has(s.id)) { skipped.already++; return; }
+    const matches = (s.matches || []).filter(hasScore);
+    if (matches.length === 0) { skipped.noScore.push(s.name || s.date); return; }
+
+    sessions.push({ old: s, matches });
+    (s.attendees || []).forEach((n) => names.add(n));
+    matches.forEach((m) => [...m.teamA, ...m.teamB].forEach((n) => names.add(n)));
+  });
+
+  // 名字對應：先找系統裡同名的成員（優先找還在團裡的）
+  const nameToId = {};
+  const newNames = [];
+  names.forEach((n) => {
+    const found = state.members.find((m) => m.name === n && m.active) ||
+                  state.members.find((m) => m.name === n);
+    if (found) nameToId[n] = found.id;
+    else newNames.push(n);
+  });
+
+  const matchCount = sessions.reduce((sum, s) => sum + s.matches.length, 0);
+  return { sessions, skipped, nameToId, newNames, matchCount };
+}
+
+function showImportPreview(plan) {
+  const box = $("importSummary");
+  box.innerHTML = "";
+  const lines = [
+    `要匯入的場次：${plan.sessions.length} 個`,
+    `要匯入的比賽：${plan.matchCount} 場`,
+    `對應到現有成員：${Object.keys(plan.nameToId).length} 人`,
+    `會新增的成員：${plan.newNames.length} 人` + (plan.newNames.length ? `（${plan.newNames.join("、")}）` : ""),
+    `略過（之前已匯入）：${plan.skipped.already} 個場次`,
+    `略過（整場沒有比分）：${plan.skipped.noScore.length} 個場次` +
+      (plan.skipped.noScore.length ? `（${plan.skipped.noScore.join("、")}）` : "")
+  ];
+  lines.forEach((t) => {
+    const p = document.createElement("p");
+    p.style.margin = "4px 0";
+    p.textContent = t;
+    box.appendChild(p);
+  });
+  $("importGo").disabled = plan.sessions.length === 0;
+  $("importPreview").classList.remove("hidden");
+}
+
+// 第二步：使用者按確認後，才真的寫進資料庫
+$("importGo").addEventListener("click", async () => {
+  if (!importPlan || importPlan.sessions.length === 0) return;
+  const plan = importPlan;
+  $("importGo").disabled = true;
+  $("importResult").textContent = "匯入中…";
+
+  try {
+    // 一個 batch 最多 500 筆寫入，所以分批送出
+    const ops = [];
+    const nameToId = { ...plan.nameToId };
+
+    // 1. 新增成員
+    plan.newNames.forEach((n) => {
+      const ref = doc(collection(db, "members"));   // 先產生一個新的 ID
+      nameToId[n] = ref.id;
+      ops.push([ref, { name: n, active: true, createdAt: serverTimestamp() }]);
+    });
+
+    // 2. 場次和比賽
+    plan.sessions.forEach(({ old, matches }, i) => {
+      const sRef = doc(collection(db, "sessions"));
+      const base = Date.parse(old.date) || Date.now();
+      ops.push([sRef, {
+        date: old.date,
+        title: old.name || old.date,
+        attendees: (old.attendees || []).map((n) => nameToId[n]),
+        seq: base + i,
+        importId: old.id,
+        createdAt: serverTimestamp()
+      }]);
+      matches.forEach((m, j) => {
+        ops.push([doc(collection(db, "matches")), {
+          sessionId: sRef.id,
+          date: old.date,
+          court: m.court || "A",
+          teamA: m.teamA.map((n) => nameToId[n]),
+          teamB: m.teamB.map((n) => nameToId[n]),
+          scoreA: parseInt(m.scoreA, 10),
+          scoreB: parseInt(m.scoreB, 10),
+          seq: base + j,
+          importId: m.id,
+          createdAt: serverTimestamp()
+        }]);
+      });
+    });
+
+    for (let k = 0; k < ops.length; k += 400) {
+      const batch = writeBatch(db);
+      ops.slice(k, k + 400).forEach(([ref, data]) => batch.set(ref, data));
+      await batch.commit();
+    }
+
+    $("importResult").textContent =
+      `匯入完成：${plan.sessions.length} 個場次、${plan.matchCount} 場比賽、新增 ${plan.newNames.length} 位成員。`;
+    $("importPreview").classList.add("hidden");
+    importPlan = null;
+  } catch (err) {
+    $("importResult").textContent = "匯入失敗：" + (err.code || err.message);
+    $("importGo").disabled = false;
+  }
+});

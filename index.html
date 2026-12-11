@@ -157,6 +157,7 @@
         <button class="seg-btn active" data-admin="members">成員</button>
         <button class="seg-btn" data-admin="seasons">賽季</button>
         <button class="seg-btn" data-admin="ai">AI 設定</button>
+        <button class="seg-btn" data-admin="import">匯入</button>
       </div>
 
       <section class="admin-view" id="admin-members">
@@ -190,6 +191,24 @@
           <i class="ti ti-key"></i>
           <p>API Key 設定將在步驟 8 加入</p>
         </div>
+      </section>
+
+      <section class="admin-view hidden" id="admin-import">
+        <div class="card">
+          <h3>匯入舊版羽球積分板的備份</h3>
+          <p class="hint" style="margin-top:0">選擇舊版匯出的 JSON 備份檔。球員名字會自動對應，沒有的會新增成員；沒有比分的比賽不匯入；同一個檔案重複匯入會自動略過已匯入的場次。</p>
+          <input type="file" id="importFile" accept=".json,application/json" class="hidden">
+          <button class="btn" id="importPick"><i class="ti ti-file-upload"></i> 選擇備份檔</button>
+        </div>
+        <div class="card hidden" id="importPreview">
+          <h3>匯入預覽</h3>
+          <div id="importSummary"></div>
+          <div class="row-btns">
+            <button class="btn" id="importCancel">取消</button>
+            <button class="btn primary" id="importGo">確認匯入</button>
+          </div>
+        </div>
+        <p class="hint" id="importResult"></p>
       </section>
     </main>
   </div>
