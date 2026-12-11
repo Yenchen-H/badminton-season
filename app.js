@@ -1,13 +1,14 @@
 // =====================================================
 // 羽球團賽季管理系統 app.js
 // 步驟 4：畫面框架、分頁切換、管理員登入、成員管理
-// 步驟 5：出席勾選、智慧分組、輸入比分、響應式版面
+// 步驟 5：場次（標題、日期）、出席勾選、智慧分組、各場地分開排賽、輸入比分
+//        頭像（上傳照片或文字頭像）、今日上場次數徽章、響應式版面
 // =====================================================
 
 // ---------- 1. 載入 Firebase ----------
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
-  getFirestore, collection, addDoc, updateDoc, setDoc, deleteDoc, doc,
+  getFirestore, collection, addDoc, updateDoc, deleteDoc, doc,
   onSnapshot, query, orderBy, where, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import {
@@ -31,21 +32,38 @@ const auth = getAuth(app);
 // $ 是「用 id 找元素」的簡寫，少打很多字
 const $ = (id) => document.getElementById(id);
 
+const COURT_NAMES = ["A", "B"];
+const weekday = ["日", "一", "二", "三", "四", "五", "六"];
+
+// 今天的日期字串，例如 "2026-12-11"（用使用者裝置的當地時間）
+function todayStr() {
+  return new Date().toLocaleDateString("sv-SE");
+}
+
+// "2026-12-11" → "12/11 週四"
+function dateLabel(dateString) {
+  const [y, m, d] = dateString.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${m}/${d} 週${weekday[dt.getDay()]}`;
+}
+
 // ---------- 3. 全站共用的資料 ----------
 const state = {
   members: [],          // 所有成員（包含已刪除的）
   user: null,           // 目前登入的管理員，沒登入就是 null
-  session: null,        // 今天的打球日資料（出席名單）
-  matches: [],          // 今天的所有比賽
-  selected: new Set(),  // 出席勾選畫面中，目前被選取的人
-  editingAttendance: false
+  sessions: [],         // 所有場次
+  currentId: null,      // 目前正在看的場次 ID
+  pinned: false,        // 使用者是否手動選了某個場次
+  matches: [],          // 目前場次的所有比賽
+  mode: "view",         // "view" 看比賽、"new" 新增場次、"edit" 編輯場次
+  selected: new Set()   // 出席勾選畫面中，目前被選取的人
 };
 
-// 今天的日期字串，例如 "2026-12-11"（用台灣當地時間）
-const TODAY = new Date().toLocaleDateString("sv-SE");
-const COURT_NAMES = ["A", "B"];
+function currentSession() {
+  return state.sessions.find((s) => s.id === state.currentId) || null;
+}
 
-// ---------- 4. 前台：下方分頁切換 ----------
+// ---------- 4. 前台：分頁切換 ----------
 const viewTitles = { today: "今日", rank: "排行榜", analysis: "個人分析", report: "AI 戰報" };
 
 document.querySelectorAll(".tab").forEach((btn) => {
@@ -54,13 +72,9 @@ document.querySelectorAll(".tab").forEach((btn) => {
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
     $("pageTitle").textContent = viewTitles[name];
+    $("pageSub").textContent = name === "today" ? todaySub() : dateLabel(todayStr());
   });
 });
-
-// 標題下方顯示今天日期，例如「12/11 週四」
-const weekday = ["日", "一", "二", "三", "四", "五", "六"];
-const now = new Date();
-$("pageSub").textContent = `${now.getMonth() + 1}/${now.getDate()} 週${weekday[now.getDay()]}`;
 
 // ---------- 5. 後台：分段切換（成員／賽季／AI 設定） ----------
 document.querySelectorAll(".seg-btn").forEach((btn) => {
@@ -114,7 +128,6 @@ async function doLogin() {
 }
 
 $("loginBtn").addEventListener("click", doLogin);
-// 在密碼框按 Enter 也能登入
 $("password").addEventListener("keydown", (e) => {
   if (e.key === "Enter") doLogin();
 });
@@ -128,9 +141,82 @@ onAuthStateChanged(auth, (user) => {
   state.user = user;
   $("adminEmail").textContent = user ? user.email : "";
   if (!user) showAdmin(false);
+  renderToday();
 });
 
-// ---------- 8. 成員：即時監聽 ----------
+// =====================================================
+// 頭像
+// =====================================================
+
+// 沒有照片的人，用 ID 算出一個固定的底色（同一個人每次都是同一個顏色）
+const AVATAR_COLORS = ["#7F77DD", "#D4537E", "#1D9E75", "#378ADD", "#D85A30", "#BA7517", "#639922", "#534AB7", "#993C1D", "#0F6E56"];
+
+function colorOf(id) {
+  let sum = 0;
+  for (const ch of id) sum += ch.charCodeAt(0);
+  return AVATAR_COLORS[sum % AVATAR_COLORS.length];
+}
+
+function memberOf(id) {
+  return state.members.find((m) => m.id === id);
+}
+
+function nameOf(id) {
+  const m = memberOf(id);
+  return m ? m.name : "（已刪除）";
+}
+
+// 產生一個頭像元素；badge 是右下角的數字（不需要就傳 null）
+function avatarEl(id, size = 32, badge = null) {
+  const m = memberOf(id);
+  const el = document.createElement("span");
+  el.className = "avatar";
+  el.style.width = el.style.height = size + "px";
+  el.style.fontSize = Math.round(size * 0.42) + "px";
+
+  if (m && m.photo) {
+    const img = document.createElement("img");
+    img.src = m.photo;
+    img.alt = m.name;
+    el.appendChild(img);
+  } else {
+    el.style.background = colorOf(id);
+    el.textContent = m ? Array.from(m.name)[0].toUpperCase() : "?";
+  }
+
+  if (badge !== null) {
+    const b = document.createElement("span");
+    b.className = "badge mono";
+    b.textContent = badge;
+    el.appendChild(b);
+  }
+  return el;
+}
+
+// 把使用者選的照片：裁成正方形 → 縮成 128×128 → 壓縮成 JPEG 文字
+function resizeImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const size = 128;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2;
+      const sy = (img.height - side) / 2;
+      canvas.getContext("2d").drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(img.src);
+      resolve(canvas.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+// =====================================================
+// 後台：成員管理
+// =====================================================
+
 const membersQuery = query(collection(db, "members"), orderBy("createdAt"));
 
 onSnapshot(membersQuery, (snapshot) => {
@@ -139,23 +225,18 @@ onSnapshot(membersQuery, (snapshot) => {
   renderToday();
 });
 
-// 只取「還在團裡」的成員
 function activeMembers() {
   return state.members.filter((m) => m.active);
 }
 
-// ---------- 9. 成員：新增 ----------
 async function addMember() {
   const input = $("newName");
   const name = input.value.trim();
   if (name === "") return;
-
-  // 檢查是否重複
   if (activeMembers().some((m) => m.name === name)) {
     alert(`「${name}」已經在名單裡了`);
     return;
   }
-
   try {
     await addDoc(collection(db, "members"), {
       name: name,
@@ -174,7 +255,6 @@ $("newName").addEventListener("keydown", (e) => {
   if (e.key === "Enter") addMember();
 });
 
-// ---------- 10. 成員：編輯名字 ----------
 async function renameMember(id, newName) {
   newName = newName.trim();
   if (newName === "") return;
@@ -185,7 +265,6 @@ async function renameMember(id, newName) {
   }
 }
 
-// ---------- 11. 成員：刪除（其實是標記為不活躍） ----------
 async function removeMember(id, name) {
   if (!confirm(`確定要刪除「${name}」嗎？\n（過去的比賽紀錄會保留）`)) return;
   try {
@@ -195,7 +274,24 @@ async function removeMember(id, name) {
   }
 }
 
-// ---------- 12. 畫面：後台成員清單 ----------
+// 上傳頭像：用一個隱藏的檔案選擇框
+const photoInput = document.createElement("input");
+photoInput.type = "file";
+photoInput.accept = "image/*";
+let photoTargetId = null;
+
+photoInput.addEventListener("change", async () => {
+  const file = photoInput.files[0];
+  photoInput.value = "";
+  if (!file || !photoTargetId) return;
+  try {
+    const dataUrl = await resizeImage(file);
+    await updateDoc(doc(db, "members", photoTargetId), { photo: dataUrl });
+  } catch (err) {
+    alert("頭像上傳失敗：" + (err.code || err));
+  }
+});
+
 function renderAdminMembers() {
   const list = $("memberList");
   const members = activeMembers();
@@ -209,8 +305,18 @@ function renderAdminMembers() {
     const row = document.createElement("div");
     row.className = "list-row";
 
+    const left = document.createElement("div");
+    left.className = "who";
+    const av = avatarEl(m.id, 38);
+    av.classList.add("clickable");
+    av.title = "點一下更換頭像";
+    av.addEventListener("click", () => {
+      photoTargetId = m.id;
+      photoInput.click();
+    });
     const nameSpan = document.createElement("span");
     nameSpan.textContent = m.name;
+    left.append(av, nameSpan);
 
     const actions = document.createElement("div");
     actions.className = "actions";
@@ -228,14 +334,13 @@ function renderAdminMembers() {
     delBtn.addEventListener("click", () => removeMember(m.id, m.name));
 
     actions.append(editBtn, delBtn);
-    row.append(nameSpan, actions);
+    row.append(left, actions);
     list.appendChild(row);
   });
 
   $("memberCount").textContent = members.length;
 }
 
-// 按下編輯：把名字換成輸入框
 function startEdit(row, member) {
   row.innerHTML = "";
   const input = document.createElement("input");
@@ -257,15 +362,142 @@ function startEdit(row, member) {
 }
 
 // =====================================================
-// 步驟 5：今日頁
+// 場次
 // =====================================================
 
-// ---------- 13. 小工具 ----------
-// 用成員 ID 查名字
-function nameOf(id) {
-  const m = state.members.find((x) => x.id === id);
-  return m ? m.name : "（已刪除）";
+// ---------- 場次：即時監聽 ----------
+onSnapshot(collection(db, "sessions"), (snap) => {
+  state.sessions = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((s) => s.title)                      // 舊版測試資料沒有標題，略過
+    .sort((a, b) => (b.date.localeCompare(a.date)) || (b.seq - a.seq));
+
+  // 沒有手動選過場次的話，自動顯示最新的一場
+  if (!state.pinned || !currentSession()) {
+    selectSession(state.sessions.length ? state.sessions[0].id : null, false);
+  }
+  if (state.mode === "view" && state.sessions.length === 0) state.mode = "new";
+  renderToday();
+});
+
+// ---------- 場次：切換，並重新監聽這個場次的比賽 ----------
+let unsubscribeMatches = null;
+
+function selectSession(id, pinned) {
+  if (pinned !== undefined) state.pinned = pinned;
+  if (id === state.currentId) return;
+  state.currentId = id;
+  state.matches = [];
+  if (unsubscribeMatches) unsubscribeMatches();
+  unsubscribeMatches = null;
+  if (!id) return;
+
+  unsubscribeMatches = onSnapshot(
+    query(collection(db, "matches"), where("sessionId", "==", id)),
+    (snap) => {
+      state.matches = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => a.seq - b.seq);
+      renderToday();
+    }
+  );
 }
+
+$("sessionSelect").addEventListener("change", (e) => {
+  const v = e.target.value;
+  if (v === "__new") {
+    openForm("new");
+  } else {
+    state.mode = "view";
+    selectSession(v, true);
+    renderToday();
+  }
+});
+
+// ---------- 場次：新增／編輯表單 ----------
+function defaultTitle(dateString) {
+  return `${dateLabel(dateString)}例行賽`;
+}
+
+let titleTouched = false;   // 使用者是否自己改過標題
+
+// 一打開網頁，先把表單填好今天的日期和預設標題
+$("sessionDate").value = todayStr();
+$("sessionTitle").value = defaultTitle(todayStr());
+
+function openForm(mode) {
+  state.mode = mode;
+  const s = currentSession();
+  if (mode === "edit" && s) {
+    $("sessionDate").value = s.date;
+    $("sessionTitle").value = s.title;
+    state.selected = new Set(s.attendees);
+    titleTouched = true;
+  } else {
+    const d = todayStr();
+    $("sessionDate").value = d;
+    $("sessionTitle").value = defaultTitle(d);
+    state.selected = new Set();
+    titleTouched = false;
+  }
+  renderToday();
+}
+
+$("sessionDate").addEventListener("change", () => {
+  if (!titleTouched && $("sessionDate").value) {
+    $("sessionTitle").value = defaultTitle($("sessionDate").value);
+  }
+});
+$("sessionTitle").addEventListener("input", () => { titleTouched = true; });
+
+$("editAttendBtn").addEventListener("click", () => openForm("edit"));
+
+$("cancelEditBtn").addEventListener("click", () => {
+  state.mode = state.sessions.length ? "view" : "new";
+  renderToday();
+});
+
+$("startBtn").addEventListener("click", async () => {
+  const date = $("sessionDate").value;
+  const title = $("sessionTitle").value.trim() || defaultTitle(date);
+  const attendees = [...state.selected];
+
+  if (!date) {
+    alert("請選擇日期");
+    return;
+  }
+  if (attendees.length < 4) {
+    alert("至少需要 4 人才能開始");
+    return;
+  }
+
+  try {
+    if (state.mode === "edit" && currentSession()) {
+      await updateDoc(doc(db, "sessions", state.currentId), {
+        date, title, attendees, updatedAt: serverTimestamp()
+      });
+      state.mode = "view";
+      renderToday();
+    } else {
+      const ref = await addDoc(collection(db, "sessions"), {
+        date, title, attendees,
+        seq: Date.now(),
+        createdAt: serverTimestamp()
+      });
+      state.mode = "view";
+      selectSession(ref.id, true);
+      // 新場次：所有場地各排第一場
+      const courts = COURT_NAMES.slice(0, courtCount(attendees.length));
+      await scheduleNext(courts, { id: ref.id, date, attendees });
+    }
+  } catch (err) {
+    alert("儲存失敗：" + err.code);
+  }
+});
+
+// =====================================================
+// 智慧分組
+// =====================================================
 
 // 依出席人數決定場地數：4～9 人 1 個場地，10 人以上 2 個場地
 function courtCount(n) {
@@ -273,8 +505,7 @@ function courtCount(n) {
   return n >= 10 ? 2 : 1;
 }
 
-// 把兩個人的 ID 排序後接起來，當作「這對搭檔」的代號
-// 例如 A 和 B、B 和 A 都會變成同一個代號 "A|B"
+// 兩個人的搭檔代號：A 和 B、B 和 A 都會變成同一個代號
 function pairKey(a, b) {
   return [a, b].sort().join("|");
 }
@@ -289,32 +520,15 @@ function shuffle(arr) {
   return a;
 }
 
-// 比賽是否已經有比分
 function isFinished(m) {
   return m.scoreA !== null && m.scoreA !== undefined;
 }
 
-// ---------- 14. 即時監聽：今天的打球日、今天的比賽 ----------
-onSnapshot(doc(db, "sessions", TODAY), (snap) => {
-  state.session = snap.exists() ? snap.data() : null;
-  if (state.session && !state.editingAttendance) {
-    state.selected = new Set(state.session.attendees);
-  }
-  renderToday();
-});
-
-onSnapshot(query(collection(db, "matches"), where("date", "==", TODAY)), (snap) => {
-  state.matches = snap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => a.seq - b.seq);
-  renderToday();
-});
-
-// ---------- 15. 統計今天每個人的上場次數、搭檔次數、勝場 ----------
-function todayStats() {
-  const plays = {};    // 上場次數
-  const partners = {}; // 搭檔次數
-  const wins = {};     // 勝場
+// 統計目前場次每個人的上場次數、搭檔次數、勝場
+function sessionStats() {
+  const plays = {};
+  const partners = {};
+  const wins = {};
   state.matches.forEach((m) => {
     [...m.teamA, ...m.teamB].forEach((id) => {
       plays[id] = (plays[id] || 0) + 1;
@@ -331,15 +545,14 @@ function todayStats() {
   return { plays, partners, wins };
 }
 
-// ---------- 16. 智慧分組的核心 ----------
-// 從可上場的人裡面挑 4 個：上場次數少的優先，次數一樣就隨機
+// 挑 4 個人：上場次數少的優先，次數一樣就隨機
 function pickFour(available, plays) {
   return shuffle(available)
     .sort((a, b) => (plays[a] || 0) - (plays[b] || 0))
     .slice(0, 4);
 }
 
-// 4 個人有 3 種分隊方式，選「今天搭檔過最少次」的那一種
+// 4 個人有 3 種分隊方式，選「搭檔過最少次」的那一種
 function bestPairing(four, partners) {
   const [p, q, r, s] = four;
   const options = shuffle([
@@ -359,34 +572,25 @@ function bestPairing(four, partners) {
   return best;
 }
 
-// 按下「排下一場」
-async function scheduleNext() {
-  const attendees = state.session.attendees;
-  const courts = COURT_NAMES.slice(0, courtCount(attendees.length));
+// 幫指定的場地排下一場
+// courts：要排的場地，例如 ["A"]；session：預設是目前場次
+async function scheduleNext(courts, session = currentSession()) {
+  if (!session) return;
   const unfinished = state.matches.filter((m) => !isFinished(m));
-
-  // 正在場上的人
   const busy = new Set(unfinished.flatMap((m) => [...m.teamA, ...m.teamB]));
-  // 空著的場地
   const freeCourts = courts.filter((c) => !unfinished.some((m) => m.court === c));
 
-  if (freeCourts.length === 0) {
-    alert("所有場地都還在比賽中，請先輸入比分");
-    return;
-  }
-
-  const { plays, partners } = todayStats();
-  let available = attendees.filter((id) => !busy.has(id));
+  const { plays, partners } = sessionStats();
+  let available = session.attendees.filter((id) => !busy.has(id));
   const newMatches = [];
 
   for (const court of freeCourts) {
     if (available.length < 4) break;
     const four = pickFour(available, plays);
     const [teamA, teamB] = bestPairing(four, partners);
-
     newMatches.push({ court, teamA, teamB });
 
-    // 更新暫存的統計，讓第二個場地的分組也考慮到第一個場地
+    // 更新暫存統計，讓下一個場地也考慮到剛剛排的人
     four.forEach((id) => { plays[id] = (plays[id] || 0) + 1; });
     partners[pairKey(...teamA)] = (partners[pairKey(...teamA)] || 0) + 1;
     partners[pairKey(...teamB)] = (partners[pairKey(...teamB)] || 0) + 1;
@@ -394,14 +598,15 @@ async function scheduleNext() {
   }
 
   if (newMatches.length === 0) {
-    alert("可上場的人數不足 4 人");
+    alert("目前可上場的人數不足 4 人，請等另一場打完");
     return;
   }
 
   try {
     for (let i = 0; i < newMatches.length; i++) {
       await addDoc(collection(db, "matches"), {
-        date: TODAY,
+        sessionId: session.id,
+        date: session.date,
         court: newMatches[i].court,
         teamA: newMatches[i].teamA,
         teamB: newMatches[i].teamB,
@@ -416,47 +621,10 @@ async function scheduleNext() {
   }
 }
 
-$("nextBtn").addEventListener("click", scheduleNext);
+// =====================================================
+// 比分
+// =====================================================
 
-// ---------- 17. 出席勾選 ----------
-$("startBtn").addEventListener("click", async () => {
-  const attendees = [...state.selected];
-  if (attendees.length < 4) {
-    alert("至少需要 4 人才能開始");
-    return;
-  }
-  const isFirstTime = !state.session;
-  try {
-    await setDoc(doc(db, "sessions", TODAY), {
-      date: TODAY,
-      attendees: attendees,
-      updatedAt: serverTimestamp()
-    }, { merge: true });
-    state.editingAttendance = false;
-    // 第一次開始時，自動排第一場
-    if (isFirstTime && state.matches.length === 0) {
-      state.session = { date: TODAY, attendees };
-      await scheduleNext();
-    }
-    renderToday();
-  } catch (err) {
-    alert("儲存失敗：" + err.code);
-  }
-});
-
-$("editAttendBtn").addEventListener("click", () => {
-  state.editingAttendance = true;
-  state.selected = new Set(state.session.attendees);
-  renderToday();
-});
-
-$("cancelEditBtn").addEventListener("click", () => {
-  state.editingAttendance = false;
-  state.selected = new Set(state.session.attendees);
-  renderToday();
-});
-
-// ---------- 18. 輸入比分 ----------
 async function saveScore(matchId, inputA, inputB, msgEl) {
   const a = parseInt(inputA.value, 10);
   const b = parseInt(inputB.value, 10);
@@ -489,51 +657,93 @@ async function cancelMatch(matchId) {
   }
 }
 
-// ---------- 19. 畫面：今日頁 ----------
-function renderToday() {
-  const showSetup = !state.session || state.editingAttendance;
-  $("todaySetup").classList.toggle("hidden", !showSetup);
-  $("todayLive").classList.toggle("hidden", showSetup);
+// =====================================================
+// 畫面：今日頁
+// =====================================================
 
-  if (showSetup) {
-    renderSetup();
-  } else {
-    renderLive();
+function todaySub() {
+  const s = currentSession();
+  if (state.mode !== "view" || !s) return dateLabel(todayStr());
+  const c = courtCount(s.attendees.length);
+  return `${dateLabel(s.date)} · 出席 ${s.attendees.length} 人 · ${c} 個場地`;
+}
+
+function renderToday() {
+  renderSessionSelect();
+  const showForm = state.mode !== "view" || !currentSession();
+  $("todaySetup").classList.toggle("hidden", !showForm);
+  $("todayLive").classList.toggle("hidden", showForm);
+  if (showForm) renderSetup();
+  else renderLive();
+
+  if (!$("view-today").classList.contains("hidden")) {
+    $("pageSub").textContent = todaySub();
   }
 }
 
+// 場次下拉選單
+function renderSessionSelect() {
+  const sel = $("sessionSelect");
+  sel.innerHTML = "";
+  state.sessions.forEach((s) => {
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.title;
+    sel.appendChild(opt);
+  });
+  const add = document.createElement("option");
+  add.value = "__new";
+  add.textContent = "＋ 新增場次";
+  sel.appendChild(add);
+  sel.value = state.mode === "new" || !state.currentId ? "__new" : state.currentId;
+}
+
+// 出席勾選表單
 function renderSetup() {
+  const editing = state.mode === "edit";
+  $("formTitle").textContent = editing ? "編輯場次" : "新增場次";
+  $("startBtn").textContent = editing ? "儲存" : "開始比賽";
+  $("cancelEditBtn").classList.toggle("hidden", !(editing || state.sessions.length));
+
   const box = $("attendChips");
   box.innerHTML = "";
   activeMembers().forEach((m) => {
-    const chip = document.createElement("button");
-    chip.className = "chip" + (state.selected.has(m.id) ? " on" : "");
-    chip.textContent = m.name;
-    chip.addEventListener("click", () => {
+    const item = document.createElement("button");
+    item.className = "pick" + (state.selected.has(m.id) ? " on" : "");
+    const name = document.createElement("span");
+    name.className = "pick-name";
+    name.textContent = m.name;
+    item.append(avatarEl(m.id, 46), name);
+    item.addEventListener("click", () => {
       if (state.selected.has(m.id)) state.selected.delete(m.id);
       else state.selected.add(m.id);
       renderSetup();
     });
-    box.appendChild(chip);
+    box.appendChild(item);
   });
 
   const n = state.selected.size;
   const c = courtCount(n);
   $("selCount").textContent = n;
   $("courtInfo").textContent = c === 0 ? "至少需要 4 人" : `使用 ${c} 個場地`;
+}
 
-  const editing = state.editingAttendance;
-  $("startBtn").textContent = editing ? "儲存出席" : "開始分組";
-  $("cancelEditBtn").classList.toggle("hidden", !editing);
-  $("pageSub").textContent = `${todayLabel()} · 尚未開始`;
+// 一位球員：頭像（含上場次數）＋名字
+function playerEl(id, plays, alignRight = false) {
+  const row = document.createElement("div");
+  row.className = "player" + (alignRight ? " right" : "");
+  const name = document.createElement("span");
+  name.textContent = nameOf(id);
+  row.append(avatarEl(id, 34, plays[id] || 0), name);
+  return row;
 }
 
 function renderLive() {
-  const attendees = state.session.attendees;
-  const courts = COURT_NAMES.slice(0, courtCount(attendees.length));
-  const { plays, wins } = todayStats();
-
-  $("pageSub").textContent = `${todayLabel()} · 出席 ${attendees.length} 人 · ${courts.length} 個場地`;
+  const s = currentSession();
+  const courts = COURT_NAMES.slice(0, courtCount(s.attendees.length));
+  const { plays, wins } = sessionStats();
+  const unfinished = state.matches.filter((m) => !isFinished(m));
+  const busy = new Set(unfinished.flatMap((m) => [...m.teamA, ...m.teamB]));
 
   // --- 場地卡片 ---
   const courtsBox = $("courts");
@@ -546,9 +756,24 @@ function renderLive() {
     const card = document.createElement("div");
     card.className = "court-card";
 
+    // 這個場地沒有進行中的比賽：顯示上一場結果＋「排下一場」按鈕
     if (!current) {
-      card.innerHTML = `<div class="court-head"><span>${court} 場</span></div>
-        <div class="court-empty">場地空著，按「排下一場」</div>`;
+      const last = courtMatches[courtMatches.length - 1];
+      const head = document.createElement("div");
+      head.className = "court-head";
+      const l = document.createElement("span");
+      l.textContent = last ? `${court} 場 · 第 ${courtMatches.length} 場打完` : `${court} 場`;
+      const r = document.createElement("span");
+      r.className = "mono";
+      r.textContent = last ? `${last.scoreA}:${last.scoreB}` : "";
+      head.append(l, r);
+
+      const btn = document.createElement("button");
+      btn.className = "btn primary block";
+      btn.innerHTML = `<i class="ti ti-player-play"></i> 排 ${court} 場下一場`;
+      btn.addEventListener("click", () => scheduleNext([court]));
+
+      card.append(head, btn);
       courtsBox.appendChild(card);
       return;
     }
@@ -559,9 +784,9 @@ function renderLive() {
       <div class="court-body">
         <div class="team"></div>
         <div class="score-box">
-          <input type="number" inputmode="numeric" min="0" max="99" placeholder="0">
+          <input type="number" inputmode="numeric" min="0" max="99" placeholder="0" aria-label="左隊分數">
           <span>:</span>
-          <input type="number" inputmode="numeric" min="0" max="99" placeholder="0">
+          <input type="number" inputmode="numeric" min="0" max="99" placeholder="0" aria-label="右隊分數">
         </div>
         <div class="team right"></div>
       </div>
@@ -572,9 +797,8 @@ function renderLive() {
       </div>`;
 
     const [teamAEl, teamBEl] = card.querySelectorAll(".team");
-    teamAEl.textContent = current.teamA.map(nameOf).join("\n");
-    teamBEl.textContent = current.teamB.map(nameOf).join("\n");
-    teamAEl.style.whiteSpace = teamBEl.style.whiteSpace = "pre-line";
+    current.teamA.forEach((id) => teamAEl.appendChild(playerEl(id, plays)));
+    current.teamB.forEach((id) => teamBEl.appendChild(playerEl(id, plays, true)));
 
     const [inA, inB] = card.querySelectorAll("input");
     const msg = card.querySelector(".error");
@@ -589,18 +813,45 @@ function renderLive() {
     courtsBox.appendChild(card);
   });
 
-  // --- 今晚即時排行 ---
+  // --- 休息中 ---
+  const restBox = $("restList");
+  restBox.innerHTML = "";
+  const resting = s.attendees
+    .filter((id) => !busy.has(id))
+    .sort((a, b) => (plays[a] || 0) - (plays[b] || 0));
+  $("restCard").classList.toggle("hidden", resting.length === 0);
+  resting.forEach((id) => {
+    const item = document.createElement("div");
+    item.className = "rest-item";
+    const name = document.createElement("span");
+    name.textContent = nameOf(id);
+    item.append(avatarEl(id, 40, plays[id] || 0), name);
+    restBox.appendChild(item);
+  });
+
+  // --- 上場次數摘要 ---
+  const counts = s.attendees.map((id) => plays[id] || 0);
+  $("playSummary").textContent = state.matches.length
+    ? `上場次數：最少 ${Math.min(...counts)} 場、最多 ${Math.max(...counts)} 場`
+    : "";
+
+  // --- 即時排行 ---
   const rankBox = $("tonightRank");
   rankBox.innerHTML = "";
-  const ranked = [...attendees].sort((a, b) =>
+  const ranked = [...s.attendees].sort((a, b) =>
     (wins[b] || 0) - (wins[a] || 0) || (plays[a] || 0) - (plays[b] || 0)
   );
   ranked.forEach((id, i) => {
     const row = document.createElement("div");
     row.className = "rank-row";
     const left = document.createElement("span");
-    left.innerHTML = `<span class="rk mono">${i + 1}</span>`;
-    left.append(nameOf(id));
+    left.className = "who";
+    const rk = document.createElement("span");
+    rk.className = "rk mono";
+    rk.textContent = i + 1;
+    const name = document.createElement("span");
+    name.textContent = nameOf(id);
+    left.append(rk, avatarEl(id, 24), name);
     const right = document.createElement("span");
     right.className = "mono muted";
     right.textContent = `${wins[id] || 0} 勝 / ${plays[id] || 0} 場`;
@@ -608,12 +859,7 @@ function renderLive() {
     rankBox.appendChild(row);
   });
 
-  // --- 休息中 ---
-  const busy = new Set(state.matches.filter((m) => !isFinished(m)).flatMap((m) => [...m.teamA, ...m.teamB]));
-  const resting = attendees.filter((id) => !busy.has(id)).map(nameOf);
-  $("restInfo").textContent = resting.length ? `休息中：${resting.join("、")}` : "";
-
-  // --- 今晚已完成 ---
+  // --- 已完成 ---
   const doneBox = $("doneList");
   doneBox.innerHTML = "";
   const done = state.matches.filter(isFinished).reverse();
@@ -638,10 +884,4 @@ function renderLive() {
     row.append(tag, ta, sc, tb);
     doneBox.appendChild(row);
   });
-}
-
-// 例如「12/11 週四」
-function todayLabel() {
-  const d = new Date();
-  return `${d.getMonth() + 1}/${d.getDate()} 週${weekday[d.getDay()]}`;
 }
