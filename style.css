@@ -397,6 +397,12 @@ input[type="date"] { color-scheme: dark; }
   border-radius: 5px; padding: 0 4px; line-height: 1.5;
 }
 
+/* ===== 22. 場地數選擇 ===== */
+.court-pick { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; }
+.court-pick .muted { font-size: 14px; white-space: nowrap; }
+.small-seg { flex: 1; margin-bottom: 0; }
+.small-seg .seg-btn { padding: 7px 4px; font-size: 13px; }
+
 /* ===== 23. 響應式：平板（768px 以上） ===== */
 @media (min-width: 768px) {
   #frontApp { padding-left: 200px; }

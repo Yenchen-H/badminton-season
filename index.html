@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111827">
   <title>羽球團賽季管理</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
-  <link rel="stylesheet" href="style.css?v=202612151756">
+  <link rel="stylesheet" href="style.css?v=202612151805">
 </head>
 <body>
 
@@ -62,6 +62,14 @@
           <div class="card summary">
             <span>已選 <b class="neon mono" id="selCount">0</b> 人</span>
             <span class="muted" id="courtInfo">至少需要 4 人</span>
+          </div>
+          <div class="court-pick">
+            <span class="muted">場地數</span>
+            <div class="seg small-seg" id="courtPick">
+              <button class="seg-btn active" data-courts="auto">自動</button>
+              <button class="seg-btn" data-courts="1">1 個場地</button>
+              <button class="seg-btn" data-courts="2">2 個場地</button>
+            </div>
           </div>
           <div class="row-btns">
             <button class="btn hidden" id="cancelEditBtn">取消</button>
@@ -353,6 +361,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=202612151756"></script>
+  <script type="module" src="app.js?v=202612151805"></script>
 </body>
 </html>

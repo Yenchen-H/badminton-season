@@ -471,6 +471,7 @@ function openForm(mode) {
   state.mode = mode;
   $("pickSearch").value = "";
   const s = currentSession();
+  state.courtChoice = mode === "edit" && s && s.courts ? s.courts : "auto";
   if (mode === "edit" && s) {
     $("sessionDate").value = s.date;
     $("sessionTitle").value = s.title;
@@ -518,7 +519,9 @@ $("startBtn").addEventListener("click", async () => {
     if (state.mode === "edit" && currentSession()) {
       const batch = writeBatch(db);
       batch.update(doc(db, "sessions", state.currentId), {
-        date, title, attendees, updatedAt: serverTimestamp()
+        date, title, attendees,
+        courts: state.courtChoice === "auto" ? null : state.courtChoice,
+        updatedAt: serverTimestamp()
       });
       // 日期改了的話，這個場次的比賽日期也要一起改
       if (date !== currentSession().date) {
@@ -528,15 +531,17 @@ $("startBtn").addEventListener("click", async () => {
       state.mode = "view";
       renderToday();
     } else {
+      const courtsSetting = state.courtChoice === "auto" ? null : state.courtChoice;
       const ref = await addDoc(collection(db, "sessions"), {
         date, title, attendees,
+        courts: courtsSetting,
         seq: Date.now(),
         createdAt: serverTimestamp()
       });
       state.mode = "view";
       selectSession(ref.id, true);
       // 新場次：所有場地各排第一場
-      const courts = COURT_NAMES.slice(0, courtCount(attendees.length));
+      const courts = COURT_NAMES.slice(0, courtsFor(attendees.length, state.courtChoice));
       await scheduleNext(courts, { id: ref.id, date, attendees });
     }
   } catch (err) {
@@ -553,6 +558,30 @@ function courtCount(n) {
   if (n < 4) return 0;
   return n >= 10 ? 2 : 1;
 }
+
+// 加上手動選擇：choice 是 "auto"、1 或 2
+// 選 2 個場地但不到 8 人，湊不滿兩場，所以退回 1 個場地
+function courtsFor(n, choice) {
+  if (n < 4) return 0;
+  if (choice === 1) return 1;
+  if (choice === 2) return n >= 8 ? 2 : 1;
+  return courtCount(n);
+}
+
+// 某個場次實際使用的場地數（舊場次沒有設定，就用自動）
+function sessionCourts(s) {
+  return courtsFor(s.attendees.length, s.courts || "auto");
+}
+
+state.courtChoice = "auto";
+
+document.querySelectorAll("[data-courts]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const v = btn.dataset.courts;
+    state.courtChoice = v === "auto" ? "auto" : Number(v);
+    renderSetup();
+  });
+});
 
 // 兩個人的搭檔代號：A 和 B、B 和 A 都會變成同一個代號
 function pairKey(a, b) {
@@ -713,7 +742,7 @@ async function cancelMatch(matchId) {
 function todaySub() {
   const s = currentSession();
   if (state.mode !== "view" || !s || needsStartCard()) return dateLabel(todayStr());
-  const c = courtCount(s.attendees.length);
+  const c = sessionCourts(s);
   return `${dateLabel(s.date)} · 出席 ${s.attendees.length} 人 · ${c} 個場地`;
 }
 
@@ -845,9 +874,14 @@ function renderSetup() {
   $("fillLastText").textContent = `帶入上次 ${lastIds.length} 人`;
 
   const n = state.selected.size;
-  const c = courtCount(n);
+  const c = courtsFor(n, state.courtChoice);
   $("selCount").textContent = n;
-  $("courtInfo").textContent = c === 0 ? "至少需要 4 人" : `使用 ${c} 個場地`;
+  $("courtInfo").textContent = c === 0 ? "至少需要 4 人"
+    : state.courtChoice === 2 && n < 8 ? "2 個場地至少需要 8 人，先用 1 個場地"
+    : `使用 ${c} 個場地`;
+  document.querySelectorAll("[data-courts]").forEach((b) => {
+    b.classList.toggle("active", String(state.courtChoice) === b.dataset.courts);
+  });
 }
 
 $("pickSearch").addEventListener("input", renderSetup);
@@ -915,9 +949,10 @@ function playerEl(id, plays, alignRight = false) {
 
 function renderLive() {
   const s = currentSession();
-  const courts = COURT_NAMES.slice(0, courtCount(s.attendees.length));
   const { plays, wins } = sessionStats();
   const unfinished = state.matches.filter((m) => !isFinished(m));
+  // 依設定的場地數顯示；場地數改少時，還沒打完的那一場先保留到打完為止
+  const courts = COURT_NAMES.filter((c, i) => i < sessionCourts(s) || unfinished.some((m) => m.court === c));
   const busy = new Set(unfinished.flatMap((m) => [...m.teamA, ...m.teamB]));
 
   // --- 場地卡片 ---
