@@ -6,6 +6,8 @@
 // 步驟 6：賽季管理、排行榜、歷史紀錄、管理員修改／刪除比分
 // 步驟 7：個人分析（數字卡片、積分走勢、最近戰績、最佳搭檔、對手分析）
 // 步驟 8：AI 戰報（Tool Use 查數據 → 撰寫 → Reflection 核對）、賽季回顧
+// 使用者回饋：今天沒有場次時顯示「開始今天的場次」、出席搜尋、帶入上次、常來排前面、
+//            任何人可臨時加人（臨時球友不列入賽季排名，管理員可轉為正式成員）
 // =====================================================
 
 // ---------- 1. 載入 Firebase ----------
@@ -238,6 +240,13 @@ function activeMembers() {
   return state.members.filter((m) => m.active);
 }
 
+// 臨時球友：球友在場邊新增的人，不列入賽季排名
+function isGuest(id) {
+  const m = memberOf(id);
+  return !!(m && m.guest);
+}
+const notGuest = (r) => !isGuest(r.id);
+
 async function addMember() {
   const input = $("newName");
   const name = input.value.trim();
@@ -326,9 +335,30 @@ function renderAdminMembers() {
     const nameSpan = document.createElement("span");
     nameSpan.textContent = m.name;
     left.append(av, nameSpan);
+    if (m.guest) {
+      const tag = document.createElement("span");
+      tag.className = "guest-tag";
+      tag.textContent = "臨時";
+      left.appendChild(tag);
+    }
 
     const actions = document.createElement("div");
     actions.className = "actions";
+
+    if (m.guest) {
+      const promoteBtn = document.createElement("button");
+      promoteBtn.className = "btn small";
+      promoteBtn.textContent = "轉為正式";
+      promoteBtn.addEventListener("click", async () => {
+        if (!confirm(`把「${m.name}」轉為正式成員？\n他之前的比賽也會開始列入賽季排名。`)) return;
+        try {
+          await updateDoc(doc(db, "members", m.id), { guest: false });
+        } catch (err) {
+          alert("轉換失敗：" + err.code);
+        }
+      });
+      actions.appendChild(promoteBtn);
+    }
 
     const editBtn = document.createElement("button");
     editBtn.className = "icon-btn";
@@ -347,7 +377,8 @@ function renderAdminMembers() {
     list.appendChild(row);
   });
 
-  $("memberCount").textContent = members.length;
+  const guests = members.filter((m) => m.guest).length;
+  $("memberCount").textContent = members.length + (guests ? `（其中臨時球友 ${guests} 位）` : "");
 }
 
 function startEdit(row, member) {
@@ -438,6 +469,7 @@ $("sessionTitle").value = defaultTitle(todayStr());
 
 function openForm(mode) {
   state.mode = mode;
+  $("pickSearch").value = "";
   const s = currentSession();
   if (mode === "edit" && s) {
     $("sessionDate").value = s.date;
@@ -680,17 +712,28 @@ async function cancelMatch(matchId) {
 
 function todaySub() {
   const s = currentSession();
-  if (state.mode !== "view" || !s) return dateLabel(todayStr());
+  if (state.mode !== "view" || !s || needsStartCard()) return dateLabel(todayStr());
   const c = courtCount(s.attendees.length);
   return `${dateLabel(s.date)} · 出席 ${s.attendees.length} 人 · ${c} 個場地`;
 }
 
+// 今天還沒有場次、使用者也沒有特別選舊場次時，顯示「開始今天的場次」
+function needsStartCard() {
+  const s = currentSession();
+  return state.mode === "view" && s && s.date !== todayStr() && !state.pinned;
+}
+
 function renderToday() {
   renderSessionSelect();
-  const showForm = state.mode !== "view" || !currentSession();
+  const start = needsStartCard();
+  const showForm = !start && (state.mode !== "view" || !currentSession());
+  $("todayStart").classList.toggle("hidden", !start);
   $("todaySetup").classList.toggle("hidden", !showForm);
-  $("todayLive").classList.toggle("hidden", showForm);
-  if (showForm) renderSetup();
+  $("todayLive").classList.toggle("hidden", showForm || start);
+  if (start) {
+    const s = currentSession();
+    $("lastSessionInfo").textContent = `上一場：${s.title}`;
+  } else if (showForm) renderSetup();
   else renderLive();
 
   if (!$("view-today").classList.contains("hidden")) {
@@ -712,38 +755,153 @@ function renderSessionSelect() {
   add.value = "__new";
   add.textContent = "＋ 新增場次";
   sel.appendChild(add);
-  sel.value = state.mode === "new" || !state.currentId ? "__new" : state.currentId;
+  sel.value = state.mode === "new" || !state.currentId || needsStartCard() ? "__new" : state.currentId;
 }
 
 // 出席勾選表單
+let showAllMembers = false;
+
+// 上一個場次（編輯時不算自己）
+function lastSession() {
+  return state.sessions.find((x) => !(state.mode === "edit" && x.id === state.currentId)) || null;
+}
+
+// 最近 8 個場次，每個人出席幾次
+function recentAttendance() {
+  const count = {};
+  state.sessions
+    .filter((x) => !(state.mode === "edit" && x.id === state.currentId))
+    .slice(0, 8)
+    .forEach((x) => x.attendees.forEach((id) => { count[id] = (count[id] || 0) + 1; }));
+  return count;
+}
+
+function pickItem(m) {
+  const item = document.createElement("button");
+  item.className = "pick" + (state.selected.has(m.id) ? " on" : "");
+  const name = document.createElement("span");
+  name.className = "pick-name";
+  name.textContent = m.name;
+  const av = avatarEl(m.id, 46);
+  if (m.guest) {
+    const tag = document.createElement("span");
+    tag.className = "guest-mark";
+    tag.textContent = "臨時";
+    av.appendChild(tag);
+  }
+  item.append(av, name);
+  item.addEventListener("click", () => {
+    if (state.selected.has(m.id)) state.selected.delete(m.id);
+    else state.selected.add(m.id);
+    renderSetup();
+  });
+  return item;
+}
+
 function renderSetup() {
   const editing = state.mode === "edit";
   $("formTitle").textContent = editing ? "編輯場次" : "新增場次";
   $("startBtn").textContent = editing ? "儲存" : "開始比賽";
   $("cancelEditBtn").classList.toggle("hidden", !(editing || state.sessions.length));
 
+  const q = $("pickSearch").value.trim();
+  const count = recentAttendance();
+  const byFreq = (a, b) => (count[b.id] || 0) - (count[a.id] || 0) || a.name.localeCompare(b.name, "zh-Hant");
+  const members = activeMembers();
+
   const box = $("attendChips");
+  const more = $("attendMore");
   box.innerHTML = "";
-  activeMembers().forEach((m) => {
-    const item = document.createElement("button");
-    item.className = "pick" + (state.selected.has(m.id) ? " on" : "");
-    const name = document.createElement("span");
-    name.className = "pick-name";
-    name.textContent = m.name;
-    item.append(avatarEl(m.id, 46), name);
-    item.addEventListener("click", () => {
-      if (state.selected.has(m.id)) state.selected.delete(m.id);
-      else state.selected.add(m.id);
-      renderSetup();
-    });
-    box.appendChild(item);
-  });
+  more.innerHTML = "";
+
+  if (q) {
+    // 搜尋時：一個清單顯示所有符合的人
+    const found = members.filter((m) => m.name.includes(q)).sort(byFreq);
+    found.forEach((m) => box.appendChild(pickItem(m)));
+    $("freqLabel").textContent = found.length ? `搜尋「${q}」` : `找不到「${q}」`;
+    $("moreToggle").classList.add("hidden");
+    more.classList.add("hidden");
+    $("addGuestText").textContent = found.some((m) => m.name === q) ? "臨時加人" : `新增臨時球友「${q}」`;
+  } else {
+    // 常來的（最近 8 場出席 2 次以上，或已經選了的人）排前面，其他收起來
+    const frequent = members.filter((m) => state.selected.has(m.id) || (count[m.id] || 0) >= 2).sort(byFreq);
+    const others = members.filter((m) => !frequent.includes(m)).sort(byFreq);
+    frequent.forEach((m) => box.appendChild(pickItem(m)));
+    others.forEach((m) => more.appendChild(pickItem(m)));
+    $("freqLabel").textContent = frequent.length ? "常來的" : "所有成員";
+    if (!frequent.length) { showAllMembers = true; }
+    $("moreToggle").classList.toggle("hidden", others.length === 0 || !frequent.length);
+    $("moreToggle").innerHTML = showAllMembers
+      ? '<i class="ti ti-chevron-up"></i> 收起其他成員'
+      : `<i class="ti ti-chevron-down"></i> 其他成員（${others.length}）`;
+    more.classList.toggle("hidden", !showAllMembers);
+    $("addGuestText").textContent = "臨時加人";
+  }
+
+  // 帶入上次出席
+  const last = lastSession();
+  const lastIds = last ? last.attendees.filter((id) => members.some((m) => m.id === id)) : [];
+  $("fillLastBtn").classList.toggle("hidden", lastIds.length === 0);
+  $("fillLastText").textContent = `帶入上次 ${lastIds.length} 人`;
 
   const n = state.selected.size;
   const c = courtCount(n);
   $("selCount").textContent = n;
   $("courtInfo").textContent = c === 0 ? "至少需要 4 人" : `使用 ${c} 個場地`;
 }
+
+$("pickSearch").addEventListener("input", renderSetup);
+
+$("moreToggle").addEventListener("click", () => {
+  showAllMembers = !showAllMembers;
+  renderSetup();
+});
+
+$("fillLastBtn").addEventListener("click", () => {
+  const last = lastSession();
+  if (!last) return;
+  last.attendees.forEach((id) => { if (activeMembers().some((m) => m.id === id)) state.selected.add(id); });
+  renderSetup();
+});
+
+// 任何人都可以新增「臨時球友」；安全規則只允許新增 guest: true 的成員
+$("addGuestBtn").addEventListener("click", async () => {
+  const typed = $("pickSearch").value.trim();
+  const name = (window.prompt("臨時球友的名字", typed) || "").trim();
+  if (!name) return;
+  if (name.length > 20) {
+    alert("名字最多 20 個字");
+    return;
+  }
+  const existing = activeMembers().find((m) => m.name === name);
+  if (existing) {
+    state.selected.add(existing.id);
+    $("pickSearch").value = "";
+    renderSetup();
+    return;
+  }
+  try {
+    const ref = await addDoc(collection(db, "members"), {
+      name, active: true, guest: true, createdAt: serverTimestamp()
+    });
+    state.selected.add(ref.id);
+    $("pickSearch").value = "";
+    renderSetup();
+  } catch (err) {
+    alert("新增失敗：" + err.code + "（請管理員確認安全規則已更新）");
+  }
+});
+
+$("startTodayBtn").addEventListener("click", () => {
+  $("pickSearch").value = "";
+  showAllMembers = false;
+  openForm("new");
+});
+
+$("viewLastBtn").addEventListener("click", () => {
+  state.pinned = true;
+  renderToday();
+});
 
 // 一位球員：頭像（含上場次數）＋名字
 function playerEl(id, plays, alignRight = false) {
@@ -1080,7 +1238,7 @@ function renderRank() {
 
   const list = $("rankList");
   list.innerHTML = "";
-  const table = computeTable(matches);
+  const table = computeTable(matches).filter(notGuest);   // 臨時球友不列入賽季排名
   if (table.length === 0) {
     list.innerHTML = '<p class="hint" style="padding:12px 0">這段期間還沒有比賽紀錄</p>';
     return;
@@ -1595,8 +1753,8 @@ function renderAnalysis() {
   const table = computeTable(matches);
   const ps = $("anaPlayer");
   ps.innerHTML = "";
-  const ids = table.map((r) => r.id);
-  activeMembers().forEach((m) => { if (!ids.includes(m.id)) ids.push(m.id); });
+  const ids = table.filter(notGuest).map((r) => r.id);
+  activeMembers().forEach((m) => { if (!m.guest && !ids.includes(m.id)) ids.push(m.id); });
   ids.forEach((id) => {
     const o = document.createElement("option");
     o.value = id;
@@ -1966,8 +2124,8 @@ function seasonContext(f) {
   const se = seasonOfDate(f.session.date);
   if (!se) return { 說明: "這個場次不在任何賽季期間內，沒有賽季排名" };
   const inSeason = matchesInSeason(se.id).filter(isFinished);
-  const before = computeTable(inSeason.filter((m) => m.sessionId !== f.session.id && m.date <= f.session.date));
-  const after = computeTable(inSeason.filter((m) => m.date <= f.session.date));
+  const before = computeTable(inSeason.filter((m) => m.sessionId !== f.session.id && m.date <= f.session.date)).filter(notGuest);
+  const after = computeTable(inSeason.filter((m) => m.date <= f.session.date)).filter(notGuest);
   const rankOf = (tbl, id) => { const i = tbl.findIndex((r) => r.id === id); return i < 0 ? null : i + 1; };
   const movers = f.session.attendees
     .map((id) => ({ id, from: rankOf(before, id), to: rankOf(after, id) }))
@@ -1985,7 +2143,7 @@ function seasonContext(f) {
 function seasonAwards(seasonId) {
   const se = state.seasons.find((s) => s.id === seasonId);
   const ms = matchesInSeason(seasonId).filter(isFinished);
-  const table = computeTable(ms);
+  const table = computeTable(ms).filter(notGuest);   // 獎項只頒給正式成員
   if (!table.length) return { 說明: "這個賽季還沒有比賽" };
 
   const sessionsIn = state.sessions
@@ -2008,7 +2166,7 @@ function seasonAwards(seasonId) {
       if (w) pairs[k].wins++;
     });
   });
-  const bestPair = Object.values(pairs).filter((p) => p.games >= 5)
+  const bestPair = Object.values(pairs).filter((p) => p.games >= 5 && !p.ids.some(isGuest))
     .sort((a, b) => b.wins - a.wins || b.wins / b.games - a.wins / a.games)[0];
 
   // 最佳進步獎：賽季前半 vs 後半的勝率差（兩段都至少 5 場）
@@ -2017,6 +2175,7 @@ function seasonAwards(seasonId) {
   const t1 = computeTable(ms.filter((m) => firstIds.has(m.sessionId)));
   const t2 = computeTable(ms.filter((m) => !firstIds.has(m.sessionId)));
   const improve = t2
+    .filter(notGuest)
     .map((r2) => ({ r2, r1: t1.find((r) => r.id === r2.id) }))
     .filter(({ r1, r2 }) => r1 && r1.games >= 5 && r2.games >= 5)
     .map(({ r1, r2 }) => ({ id: r2.id, before: r1.rate, after: r2.rate, gain: r2.rate - r1.rate }))
@@ -2024,7 +2183,7 @@ function seasonAwards(seasonId) {
 
   // 全勤獎：出席場次最多
   const attend = {};
-  sessionsIn.forEach((s) => s.attendees.forEach((id) => { attend[id] = (attend[id] || 0) + 1; }));
+  sessionsIn.forEach((s) => s.attendees.forEach((id) => { if (!isGuest(id)) attend[id] = (attend[id] || 0) + 1; }));
   const topAttend = Object.entries(attend).sort((a, b) => b[1] - a[1])[0];
 
   // 鐵人獎：出賽場數最多

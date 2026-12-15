@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111827">
   <title>羽球團賽季管理</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
-  <link rel="stylesheet" href="style.css?v=202612112241">
+  <link rel="stylesheet" href="style.css?v=202612151756">
 </head>
 <body>
 
@@ -31,6 +31,17 @@
           <i class="ti ti-chevron-down"></i>
         </div>
 
+        <!-- 今天還沒有場次 -->
+        <div id="todayStart" class="hidden">
+          <div class="card start-card">
+            <i class="ti ti-ball-tennis"></i>
+            <h3>今天還沒有場次</h3>
+            <p class="hint" id="lastSessionInfo"></p>
+            <button class="btn primary block" id="startTodayBtn"><i class="ti ti-plus"></i> 開始今天的場次</button>
+          </div>
+          <button class="btn block" id="viewLastBtn">查看上一場的比賽</button>
+        </div>
+
         <!-- 新增／編輯場次 -->
         <div id="todaySetup">
           <h2 class="form-title" id="formTitle">新增場次</h2>
@@ -39,7 +50,15 @@
             <label>標題<input id="sessionTitle" maxlength="30" placeholder="12/11 週四例行賽"></label>
           </div>
           <p class="hint">點選出席的人</p>
+          <div class="pick-tools">
+            <div class="search-box"><i class="ti ti-search"></i><input id="pickSearch" placeholder="搜尋名字" maxlength="20" autocomplete="off"></div>
+            <button class="btn small" id="fillLastBtn"><i class="ti ti-history"></i> <span id="fillLastText">帶入上次</span></button>
+          </div>
+          <p class="sec-label" id="freqLabel">常來的</p>
           <div class="pick-grid" id="attendChips"></div>
+          <button class="btn small more-btn" id="moreToggle"></button>
+          <div class="pick-grid hidden" id="attendMore"></div>
+          <button class="btn small guest-btn" id="addGuestBtn"><i class="ti ti-user-plus"></i> <span id="addGuestText">臨時加人</span></button>
           <div class="card summary">
             <span>已選 <b class="neon mono" id="selCount">0</b> 人</span>
             <span class="muted" id="courtInfo">至少需要 4 人</span>
@@ -334,6 +353,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=202612112241"></script>
+  <script type="module" src="app.js?v=202612151756"></script>
 </body>
 </html>

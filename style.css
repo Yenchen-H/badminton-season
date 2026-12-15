@@ -368,7 +368,36 @@ input[type="date"] { color-scheme: dark; }
 .rp-actions .hint { flex: 1; margin: 0; }
 .btn.danger-text { color: var(--danger); }
 
-/* ===== 21. 響應式：平板（768px 以上） ===== */
+/* ===== 21. 開始今天的場次、出席工具、臨時球友 ===== */
+.start-card { text-align: center; padding: 28px 16px; }
+.start-card > i { font-size: 36px; color: var(--neon); }
+.start-card h3 { margin: 8px 0 2px; font-size: 18px; color: #fff; }
+.start-card .btn { margin-top: 14px; }
+#viewLastBtn { color: var(--muted); }
+
+.pick-tools { display: flex; gap: 8px; margin-bottom: 4px; }
+.search-box {
+  flex: 1; display: flex; align-items: center; gap: 6px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
+}
+.search-box i { color: var(--dim); }
+.search-box input { border: none; background: transparent; padding: 9px 0; }
+.search-box input:focus { border: none; }
+#fillLastBtn { color: var(--neon); white-space: nowrap; }
+.sec-label { font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+.more-btn { margin: 10px 0 6px; color: var(--muted); }
+.guest-btn { margin-top: 10px; color: var(--neon); border-style: dashed; }
+.guest-tag {
+  font-size: 11px; background: rgba(251, 191, 36, 0.18); color: #FBBF24;
+  border-radius: 6px; padding: 1px 6px;
+}
+.avatar .guest-mark {
+  position: absolute; top: -6px; right: -10px;
+  font-size: 10px; font-weight: 700; background: #FBBF24; color: #412402;
+  border-radius: 5px; padding: 0 4px; line-height: 1.5;
+}
+
+/* ===== 23. 響應式：平板（768px 以上） ===== */
 @media (min-width: 768px) {
   #frontApp { padding-left: 200px; }
   .tabbar {
@@ -394,7 +423,7 @@ input[type="date"] { color-scheme: dark; }
   .ana-grid .card { margin-bottom: 0; }
 }
 
-/* ===== 22. 響應式：電腦（1100px 以上） ===== */
+/* ===== 24. 響應式：電腦（1100px 以上） ===== */
 @media (min-width: 1100px) {
   .today-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; align-items: start; }
   .today-grid .courts { grid-column: 1; margin-bottom: 0; }
