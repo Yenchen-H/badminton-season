@@ -378,7 +378,8 @@ function renderAdminMembers() {
   });
 
   const guests = members.filter((m) => m.guest).length;
-  $("memberCount").textContent = members.length + (guests ? `（其中臨時球友 ${guests} 位）` : "");
+  $("memberCount").textContent = members.length;
+  $("guestCount").textContent = guests ? `（其中臨時球友 ${guests} 位）` : "";
 }
 
 function startEdit(row, member) {
