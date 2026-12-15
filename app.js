@@ -14,7 +14,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
   getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, writeBatch, getDoc, setDoc,
-  onSnapshot, query, orderBy, where, serverTimestamp
+  onSnapshot, query, orderBy, where, serverTimestamp, deleteField
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import {
   getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
@@ -310,7 +310,99 @@ photoInput.addEventListener("change", async () => {
   }
 });
 
+// =====================================================
+// 成員照片：一鍵移除（保護隱私）與從備份還原
+// 照片以文字（dataURL）存在 members 文件裡，任何人都讀得到，
+// 所以只把畫面上的照片藏起來不夠，要真的從資料庫刪掉。
+// =====================================================
+
+function membersWithPhoto() {
+  return state.members.filter((m) => typeof m.photo === "string" && m.photo);
+}
+
+function renderPhotoInfo() {
+  const n = membersWithPhoto().length;
+  $("photoInfo").textContent = n ? `目前有 ${n} 位成員有照片` : "目前沒有成員上傳照片";
+  $("photoRemoveBtn").disabled = n === 0;
+}
+
+// 把資料存成檔案，下載到使用者的電腦
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$("photoRemoveBtn").addEventListener("click", async () => {
+  const list = membersWithPhoto();
+  if (list.length === 0) return;
+  if (!confirm(`要移除 ${list.length} 位成員的照片嗎？\n\n會先下載一份照片備份到你的電腦，移除後所有人都會改顯示文字頭像。`)) return;
+
+  // 1. 先下載備份
+  const photos = {};
+  list.forEach((m) => { photos[m.id] = { name: m.name, photo: m.photo }; });
+  const stamp = todayStr().replaceAll("-", "");
+  downloadJson({ type: "badminton-season-photos", version: 1, exportedAt: new Date().toISOString(), photos },
+    `羽球團_成員照片備份_${stamp}.json`);
+
+  // 2. 再從資料庫刪掉 photo 欄位
+  try {
+    const batch = writeBatch(db);
+    list.forEach((m) => batch.update(doc(db, "members", m.id), { photo: deleteField() }));
+    await batch.commit();
+    alert(`已移除 ${list.length} 位成員的照片。\n備份檔已下載，請妥善保存（裡面有照片）。`);
+  } catch (err) {
+    alert("移除失敗：" + (err.code || err));
+  }
+});
+
+const photoRestoreInput = document.createElement("input");
+photoRestoreInput.type = "file";
+photoRestoreInput.accept = ".json,application/json";
+
+$("photoRestoreBtn").addEventListener("click", () => photoRestoreInput.click());
+
+photoRestoreInput.addEventListener("change", async () => {
+  const file = photoRestoreInput.files[0];
+  photoRestoreInput.value = "";
+  if (!file) return;
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    alert("這不是正確的備份檔");
+    return;
+  }
+  if (!data || data.type !== "badminton-season-photos" || typeof data.photos !== "object") {
+    alert("這不是成員照片的備份檔");
+    return;
+  }
+  // 只還原：成員還存在、而且內容確實是圖片的資料
+  const items = Object.entries(data.photos).filter(([id, v]) =>
+    memberOf(id) && v && typeof v.photo === "string" && v.photo.startsWith("data:image/"));
+  if (items.length === 0) {
+    alert("備份檔裡沒有可以還原的照片");
+    return;
+  }
+  if (!confirm(`要還原 ${items.length} 位成員的照片嗎？`)) return;
+  try {
+    const batch = writeBatch(db);
+    items.forEach(([id, v]) => batch.update(doc(db, "members", id), { photo: v.photo }));
+    await batch.commit();
+    alert(`已還原 ${items.length} 位成員的照片`);
+  } catch (err) {
+    alert("還原失敗：" + (err.code || err));
+  }
+});
+
 function renderAdminMembers() {
+  renderPhotoInfo();
   const list = $("memberList");
   const members = activeMembers();
   list.innerHTML = "";
