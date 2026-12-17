@@ -695,12 +695,24 @@ function isFinished(m) {
   return m.scoreA !== null && m.scoreA !== undefined;
 }
 
+// 預排的下一場：已經排好組合，等這個場地目前的比賽打完才開始
+function isQueued(m) {
+  return !isFinished(m) && m.queued === true;
+}
+
+// 正在場上打的比賽
+function isLive(m) {
+  return !isFinished(m) && m.queued !== true;
+}
+
 // 統計目前場次每個人的上場次數、搭檔次數、勝場
-function sessionStats() {
+// includeQueued：預排的下一場要不要算進去（排賽時要算，畫面上顯示時不算）
+function sessionStats(includeQueued = false) {
   const plays = {};
   const partners = {};
   const wins = {};
   state.matches.forEach((m) => {
+    if (!includeQueued && isQueued(m)) return;
     [...m.teamA, ...m.teamB].forEach((id) => {
       plays[id] = (plays[id] || 0) + 1;
     });
@@ -751,7 +763,7 @@ async function scheduleNext(courts, session = currentSession()) {
   const busy = new Set(unfinished.flatMap((m) => [...m.teamA, ...m.teamB]));
   const freeCourts = courts.filter((c) => !unfinished.some((m) => m.court === c));
 
-  const { plays, partners } = sessionStats();
+  const { plays, partners } = sessionStats(true);
   let available = session.attendees.filter((id) => !busy.has(id));
   const newMatches = [];
 
@@ -793,6 +805,84 @@ async function scheduleNext(courts, session = currentSession()) {
 }
 
 // =====================================================
+// 預排下一場：目前這場還在打，就先排好下一場的組合，讓大家有期待
+// =====================================================
+
+// 幫某個場地挑下一場的 4 個人
+// 可以選的人：今天出席、而且不在「其他場地」進行中或預排的比賽裡
+// （這個場地正在打的人可以排進下一場，交給上場次數去平衡）
+function pickQueuedTeams(court, session, excludeMatchId = null) {
+  const otherBusy = new Set(state.matches
+    .filter((m) => !isFinished(m) && m.court !== court && m.id !== excludeMatchId)
+    .flatMap((m) => [...m.teamA, ...m.teamB]));
+  const available = session.attendees.filter((id) => !otherBusy.has(id));
+  if (available.length < 4) return null;
+  // 統計時把「這場預排」本身排除，重抽才不會被自己影響
+  const { plays, partners } = sessionStats(true);
+  const old = state.matches.find((m) => m.id === excludeMatchId);
+  if (old) {
+    [...old.teamA, ...old.teamB].forEach((id) => { plays[id] -= 1; });
+    partners[pairKey(...old.teamA)] -= 1;
+    partners[pairKey(...old.teamB)] -= 1;
+  }
+  const four = pickFour(available, plays);
+  return bestPairing(four, partners);
+}
+
+async function queueNext(court, session = currentSession()) {
+  if (!session) return;
+  if (state.matches.some((m) => isQueued(m) && m.court === court)) return;
+  const teams = pickQueuedTeams(court, session);
+  if (!teams) {
+    alert("可以排進下一場的人不足 4 人");
+    return;
+  }
+  try {
+    await addDoc(collection(db, "matches"), {
+      sessionId: session.id,
+      date: session.date,
+      court,
+      teamA: teams[0],
+      teamB: teams[1],
+      scoreA: null,
+      scoreB: null,
+      queued: true,
+      seq: Date.now(),
+      createdAt: serverTimestamp()
+    });
+  } catch (err) {
+    alert("預排失敗：" + err.code);
+  }
+}
+
+// 重新抽一次預排的組合
+async function reshuffleQueued(match) {
+  const teams = pickQueuedTeams(match.court, currentSession(), match.id);
+  if (!teams) {
+    alert("可以排進下一場的人不足 4 人");
+    return;
+  }
+  try {
+    await updateDoc(doc(db, "matches", match.id), { teamA: teams[0], teamB: teams[1] });
+  } catch (err) {
+    alert("重抽失敗：" + err.code);
+  }
+}
+
+// 讓預排的那一場開始（目前這場打完或被取消時自動呼叫）
+// doneId：剛打完或剛取消的那一場（畫面資料可能還沒更新，先把它排除）
+async function promoteQueued(court, doneId = null) {
+  const q = state.matches.find((m) => isQueued(m) && m.court === court);
+  if (!q) return;
+  if (state.matches.some((m) => isLive(m) && m.court === court && m.id !== doneId)) return;
+  try {
+    await updateDoc(doc(db, "matches", q.id), { queued: false, seq: Date.now() });
+  } catch (err) {
+    alert("開始下一場失敗：" + err.code);
+  }
+}
+
+// =====================================================
 // 比分
 // =====================================================
 
@@ -815,17 +905,26 @@ async function saveScore(matchId, inputA, inputB, msgEl) {
     });
   } catch (err) {
     msgEl.textContent = "儲存失敗：" + err.code;
+    return;
   }
+  // 這個場地有預排的下一場，就直接開始
+  const m = state.matches.find((x) => x.id === matchId);
+  if (m) await promoteQueued(m.court, matchId);
 }
 
 // 管理員可以取消還沒打的比賽（例如分錯組）
 async function cancelMatch(matchId) {
-  if (!confirm("確定要取消這場比賽嗎？")) return;
+  const m = state.matches.find((x) => x.id === matchId);
+  const msg = m && isQueued(m) ? "確定要取消預排的下一場嗎？" : "確定要取消這場比賽嗎？";
+  if (!confirm(msg)) return;
   try {
     await deleteDoc(doc(db, "matches", matchId));
   } catch (err) {
     alert("取消失敗：" + err.code);
+    return;
   }
+  // 取消的是正在打的比賽，就讓預排的下一場開始
+  if (m && !isQueued(m)) await promoteQueued(m.court, matchId);
 }
 
 // =====================================================
@@ -833,14 +932,17 @@ async function cancelMatch(matchId) {
 // 任何人都能調整還沒打完的比賽；規則本來就允許任何人修改 matches
 // =====================================================
 
-const adj = { matchId: null, teamA: [], teamB: [], sel: null };
+const adj = { matchId: null, court: null, teamA: [], teamB: [], sel: null };
 
 function openAdjust(match) {
   adj.matchId = match.id;
+  adj.court = match.court;
   adj.teamA = [...match.teamA];
   adj.teamB = [...match.teamB];
   adj.sel = null;
-  $("adjTitle").textContent = `調整 ${match.court} 場的對戰組合`;
+  $("adjTitle").textContent = isQueued(match)
+    ? `調整 ${match.court} 場下一場的組合`
+    : `調整 ${match.court} 場的對戰組合`;
   $("adjMsg").textContent = "";
   renderAdjust();
   $("adjustModal").classList.remove("hidden");
@@ -857,7 +959,7 @@ function adjBenchIds() {
   if (!s) return [];
   const inThis = new Set([...adj.teamA, ...adj.teamB]);
   const busyOther = new Set(state.matches
-    .filter((m) => !isFinished(m) && m.id !== adj.matchId)
+    .filter((m) => !isFinished(m) && m.court !== adj.court)
     .flatMap((m) => [...m.teamA, ...m.teamB]));
   return s.attendees.filter((id) => !inThis.has(id) && !busyOther.has(id));
 }
@@ -865,6 +967,7 @@ function adjBenchIds() {
 function renderAdjust() {
   const { plays } = sessionStats();
   const four = [...adj.teamA, ...adj.teamB];
+  // 休息名單只列「正在場上」以外的人，所以這裡另外標出誰已經排進預排
   const [p, q, r, t] = four;
   const nowKey = (a, b) => [pairKey(...a), pairKey(...b)].sort().join("|");
   const current = nowKey(adj.teamA, adj.teamB);
@@ -956,7 +1059,7 @@ $("adjSaveBtn").addEventListener("click", async () => {
   }
   // 存檔前再確認一次：換上的人沒有在別的場地比賽
   const busyOther = new Set(state.matches
-    .filter((m) => !isFinished(m) && m.id !== match.id)
+    .filter((m) => !isFinished(m) && m.court !== match.court)
     .flatMap((m) => [...m.teamA, ...m.teamB]));
   const clash = four.find((id) => busyOther.has(id));
   if (clash) {
@@ -1183,13 +1286,66 @@ function playerEl(id, plays, alignRight = false) {
   return row;
 }
 
+// 場地卡片下方：預排的下一場（預告），或「先排下一場」按鈕
+function nextUpEl(court, queued) {
+  const box = document.createElement("div");
+  box.className = "next-up";
+  if (!queued) {
+    const btn = document.createElement("button");
+    btn.className = "btn small block ghost-btn";
+    btn.innerHTML = `<i class="ti ti-calendar-plus"></i> 先排下一場`;
+    btn.addEventListener("click", () => queueNext(court));
+    box.appendChild(btn);
+    return box;
+  }
+  const head = document.createElement("div");
+  head.className = "next-head";
+  head.innerHTML = `<span><i class="ti ti-clock"></i> 下一場預告</span>`;
+  const teams = document.createElement("div");
+  teams.className = "next-teams";
+  const a = document.createElement("span");
+  a.textContent = queued.teamA.map(nameOf).join("＋");
+  const vs = document.createElement("span");
+  vs.className = "vs";
+  vs.textContent = "vs";
+  const b = document.createElement("span");
+  b.textContent = queued.teamB.map(nameOf).join("＋");
+  teams.append(a, vs, b);
+
+  const btns = document.createElement("div");
+  btns.className = "next-btns";
+  const adjBtn = document.createElement("button");
+  adjBtn.className = "btn small";
+  adjBtn.innerHTML = `<i class="ti ti-arrows-exchange"></i> 調整`;
+  adjBtn.addEventListener("click", () => openAdjust(queued));
+  const reBtn = document.createElement("button");
+  reBtn.className = "btn small";
+  reBtn.innerHTML = `<i class="ti ti-refresh"></i> 重抽`;
+  reBtn.addEventListener("click", () => reshuffleQueued(queued));
+  btns.append(adjBtn, reBtn);
+  if (state.user) {
+    const cBtn = document.createElement("button");
+    cBtn.className = "btn small";
+    cBtn.textContent = "取消";
+    cBtn.addEventListener("click", () => cancelMatch(queued.id));
+    btns.appendChild(cBtn);
+  }
+  box.append(head, teams, btns);
+  return box;
+}
+
 function renderLive() {
   const s = currentSession();
   const { plays, wins } = sessionStats();
   const unfinished = state.matches.filter((m) => !isFinished(m));
   // 依設定的場地數顯示；場地數改少時，還沒打完的那一場先保留到打完為止
   const courts = COURT_NAMES.filter((c, i) => i < sessionCourts(s) || unfinished.some((m) => m.court === c));
-  const busy = new Set(unfinished.flatMap((m) => [...m.teamA, ...m.teamB]));
+  // 正在場上的人（休息名單不列）；預排的人另外標「下一場」
+  const busy = new Set(unfinished.filter(isLive).flatMap((m) => [...m.teamA, ...m.teamB]));
+  const nextUp = {};
+  unfinished.filter(isQueued).forEach((m) => {
+    [...m.teamA, ...m.teamB].forEach((id) => { nextUp[id] = m.court; });
+  });
 
   // --- 場地卡片 ---
   const courtsBox = $("courts");
@@ -1197,8 +1353,9 @@ function renderLive() {
   courtsBox.classList.toggle("two", courts.length === 2);
 
   courts.forEach((court) => {
-    const courtMatches = state.matches.filter((m) => m.court === court);
-    const current = courtMatches.find((m) => !isFinished(m));
+    const courtMatches = state.matches.filter((m) => m.court === court && !isQueued(m));
+    const current = courtMatches.find(isLive);
+    const queued = state.matches.find((m) => isQueued(m) && m.court === court);
     const card = document.createElement("div");
     card.className = "court-card";
 
@@ -1216,8 +1373,14 @@ function renderLive() {
 
       const btn = document.createElement("button");
       btn.className = "btn primary block";
-      btn.innerHTML = `<i class="ti ti-player-play"></i> 排 ${court} 場下一場`;
-      btn.addEventListener("click", () => scheduleNext([court]));
+      if (queued) {
+        // 正在打的那場被取消了，預排的下一場還在：按一下開始
+        btn.innerHTML = `<i class="ti ti-player-play"></i> 開始預排的下一場`;
+        btn.addEventListener("click", () => promoteQueued(court));
+      } else {
+        btn.innerHTML = `<i class="ti ti-player-play"></i> 排 ${court} 場下一場`;
+        btn.addEventListener("click", () => scheduleNext([court]));
+      }
 
       card.append(head, btn);
       courtsBox.appendChild(card);
@@ -1258,6 +1421,7 @@ function renderLive() {
       cancelBtn.classList.remove("hidden");
       cancelBtn.addEventListener("click", () => cancelMatch(current.id));
     }
+    card.appendChild(nextUpEl(court, queued));
     courtsBox.appendChild(card);
   });
 
@@ -1274,6 +1438,12 @@ function renderLive() {
     const name = document.createElement("span");
     name.textContent = nameOf(id);
     item.append(avatarEl(id, 40, plays[id] || 0), name);
+    if (nextUp[id]) {
+      const tag = document.createElement("span");
+      tag.className = "next-tag";
+      tag.textContent = courts.length > 1 ? `${nextUp[id]} 場下一場` : "下一場";
+      item.appendChild(tag);
+    }
     restBox.appendChild(item);
   });
 
@@ -1698,7 +1868,7 @@ function historyMatchRow(m, label) {
   if (fin && aWin) ta.classList.add("win");
   const sc = document.createElement("span");
   sc.className = "sc mono";
-  sc.textContent = fin ? `${m.scoreA}:${m.scoreB}` : "未完成";
+  sc.textContent = fin ? `${m.scoreA}:${m.scoreB}` : (isQueued(m) ? "預排" : "未完成");
   const tb = document.createElement("span");
   tb.className = "r";
   tb.textContent = m.teamB.map(nameOf).join("、");

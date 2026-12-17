@@ -455,3 +455,12 @@ input[type="date"] { color-scheme: dark; }
 .adj-bench .empty { color: var(--dim); font-size: 13px; }
 .adj-bench .rest-item { cursor: pointer; background: none; border: none; color: var(--text); font: inherit; font-size: 12px; padding: 0; }
 .adj-bench.pick .rest-item .avatar { outline: 2px dashed var(--neon); outline-offset: 2px; }
+
+/* ===== 下一場預告 ===== */
+.next-up { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.next-head { font-size: 13px; color: var(--neon); margin-bottom: 6px; }
+.next-teams { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 15px; color: #fff; text-align: center; flex-wrap: wrap; }
+.next-teams .vs { color: var(--dim); font-size: 12px; }
+.next-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.ghost-btn { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+.next-tag { font-size: 11px; color: #111827; background: var(--neon); border-radius: 6px; padding: 0 5px; white-space: nowrap; }
