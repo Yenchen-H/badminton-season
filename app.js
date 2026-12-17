@@ -829,6 +829,149 @@ async function cancelMatch(matchId) {
 }
 
 // =====================================================
+// 調整對戰組合（臨時異動：換搭檔、換對手、換人）
+// 任何人都能調整還沒打完的比賽；規則本來就允許任何人修改 matches
+// =====================================================
+
+const adj = { matchId: null, teamA: [], teamB: [], sel: null };
+
+function openAdjust(match) {
+  adj.matchId = match.id;
+  adj.teamA = [...match.teamA];
+  adj.teamB = [...match.teamB];
+  adj.sel = null;
+  $("adjTitle").textContent = `調整 ${match.court} 場的對戰組合`;
+  $("adjMsg").textContent = "";
+  renderAdjust();
+  $("adjustModal").classList.remove("hidden");
+}
+
+function closeAdjust() {
+  adj.matchId = null;
+  $("adjustModal").classList.add("hidden");
+}
+
+// 休息中、可以換上場的人：今天出席，而且不在這場、也不在別的進行中比賽
+function adjBenchIds() {
+  const s = currentSession();
+  if (!s) return [];
+  const inThis = new Set([...adj.teamA, ...adj.teamB]);
+  const busyOther = new Set(state.matches
+    .filter((m) => !isFinished(m) && m.id !== adj.matchId)
+    .flatMap((m) => [...m.teamA, ...m.teamB]));
+  return s.attendees.filter((id) => !inThis.has(id) && !busyOther.has(id));
+}
+
+function renderAdjust() {
+  const { plays } = sessionStats();
+  const four = [...adj.teamA, ...adj.teamB];
+  const [p, q, r, t] = four;
+  const nowKey = (a, b) => [pairKey(...a), pairKey(...b)].sort().join("|");
+  const current = nowKey(adj.teamA, adj.teamB);
+
+  // 1. 這 4 個人的 3 種分隊方式
+  const pairsBox = $("adjPairs");
+  pairsBox.innerHTML = "";
+  [[[p, q], [r, t]], [[p, r], [q, t]], [[p, t], [q, r]]].forEach(([a, b]) => {
+    const btn = document.createElement("button");
+    btn.className = "adj-pair" + (nowKey(a, b) === current ? " on" : "");
+    btn.textContent = `${nameOf(a[0])}＋${nameOf(a[1])}　vs　${nameOf(b[0])}＋${nameOf(b[1])}`;
+    btn.addEventListener("click", () => {
+      adj.teamA = a;
+      adj.teamB = b;
+      adj.sel = null;
+      renderAdjust();
+    });
+    pairsBox.appendChild(btn);
+  });
+
+  // 2. 場上的 4 個位置：點一下選取；再點另一個場上的人＝兩人交換位置
+  [["adjTeamA", "teamA"], ["adjTeamB", "teamB"]].forEach(([boxId, team]) => {
+    const box = $(boxId);
+    box.innerHTML = "";
+    adj[team].forEach((id, i) => {
+      const slot = document.createElement("button");
+      const isSel = adj.sel && adj.sel.team === team && adj.sel.i === i;
+      slot.className = "adj-slot" + (isSel ? " sel" : "");
+      const name = document.createElement("span");
+      name.textContent = nameOf(id);
+      slot.append(avatarEl(id, 28, plays[id] || 0), name);
+      slot.addEventListener("click", () => {
+        if (!adj.sel) {
+          adj.sel = { team, i };
+        } else if (isSel) {
+          adj.sel = null;
+        } else {
+          const a = adj[adj.sel.team][adj.sel.i];
+          adj[adj.sel.team][adj.sel.i] = id;
+          adj[team][i] = a;
+          adj.sel = null;
+        }
+        renderAdjust();
+      });
+      box.appendChild(slot);
+    });
+  });
+
+  // 3. 休息中的人：先選場上的人，再點這裡＝換人
+  const bench = $("adjBench");
+  bench.innerHTML = "";
+  bench.classList.toggle("pick", !!adj.sel);
+  const ids = adjBenchIds().sort((a, b) => (plays[a] || 0) - (plays[b] || 0));
+  if (ids.length === 0) {
+    bench.innerHTML = '<span class="empty">目前沒有休息中的人可以換</span>';
+  }
+  ids.forEach((id) => {
+    const item = document.createElement("button");
+    item.className = "rest-item";
+    const name = document.createElement("span");
+    name.textContent = nameOf(id);
+    item.append(avatarEl(id, 40, plays[id] || 0), name);
+    item.addEventListener("click", () => {
+      if (!adj.sel) {
+        $("adjMsg").textContent = "請先點場上要換下的人";
+        return;
+      }
+      adj[adj.sel.team][adj.sel.i] = id;
+      adj.sel = null;
+      $("adjMsg").textContent = "";
+      renderAdjust();
+    });
+    bench.appendChild(item);
+  });
+}
+
+$("adjCancelBtn").addEventListener("click", closeAdjust);
+
+$("adjSaveBtn").addEventListener("click", async () => {
+  const match = state.matches.find((m) => m.id === adj.matchId);
+  if (!match || isFinished(match)) {
+    $("adjMsg").textContent = "這場比賽已經結束或被取消了";
+    return;
+  }
+  const four = [...adj.teamA, ...adj.teamB];
+  if (new Set(four).size !== 4) {
+    $("adjMsg").textContent = "同一個人不能出現兩次";
+    return;
+  }
+  // 存檔前再確認一次：換上的人沒有在別的場地比賽
+  const busyOther = new Set(state.matches
+    .filter((m) => !isFinished(m) && m.id !== match.id)
+    .flatMap((m) => [...m.teamA, ...m.teamB]));
+  const clash = four.find((id) => busyOther.has(id));
+  if (clash) {
+    $("adjMsg").textContent = `${nameOf(clash)} 正在另一個場地比賽`;
+    return;
+  }
+  try {
+    await updateDoc(doc(db, "matches", match.id), { teamA: adj.teamA, teamB: adj.teamB });
+    closeAdjust();
+  } catch (err) {
+    $("adjMsg").textContent = "儲存失敗：" + err.code;
+  }
+});
+
+// =====================================================
 // 畫面：今日頁
 // =====================================================
 
@@ -1095,6 +1238,7 @@ function renderLive() {
       </div>
       <div class="court-foot">
         <p class="error"></p>
+        <button class="btn small adjust"><i class="ti ti-arrows-exchange"></i> 調整</button>
         <button class="btn small cancel hidden">取消</button>
         <button class="btn primary small save">完成</button>
       </div>`;
@@ -1106,6 +1250,7 @@ function renderLive() {
     const [inA, inB] = card.querySelectorAll("input");
     const msg = card.querySelector(".error");
     card.querySelector(".save").addEventListener("click", () => saveScore(current.id, inA, inB, msg));
+    card.querySelector(".adjust").addEventListener("click", () => openAdjust(current));
     [inA, inB].forEach((el) => el.addEventListener("input", () => { msg.textContent = ""; }));
 
     if (state.user) {
@@ -1630,6 +1775,8 @@ function renderAll() {
   renderHistory();
   renderAnalysis();
   renderReport();
+  // 調整視窗開著時，別人剛好排了另一場或輸入比分，休息名單要跟著更新
+  if (adj.matchId) renderAdjust();
 }
 
 // =====================================================

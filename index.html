@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111827">
   <title>羽球團賽季管理</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
-  <link rel="stylesheet" href="style.css?v=202612152030">
+  <link rel="stylesheet" href="style.css?v=202612171500">
 </head>
 <body>
 
@@ -370,6 +370,27 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=202612152030"></script>
+  <!-- ========== 調整對戰組合 ========== -->
+  <div id="adjustModal" class="modal hidden">
+    <div class="modal-box adjust-box">
+      <h2 id="adjTitle">調整對戰組合</h2>
+      <h3 class="adj-label">換搭檔／換對手：選一種分隊方式</h3>
+      <div id="adjPairs" class="adj-pairs"></div>
+      <h3 class="adj-label">換人：先點場上要換下的人，再點休息中的人</h3>
+      <div class="adj-teams">
+        <div id="adjTeamA" class="adj-team"></div>
+        <span class="adj-vs">VS</span>
+        <div id="adjTeamB" class="adj-team"></div>
+      </div>
+      <div id="adjBench" class="adj-bench"></div>
+      <p class="error" id="adjMsg"></p>
+      <div class="row-btns">
+        <button class="btn" id="adjCancelBtn">取消</button>
+        <button class="btn primary" id="adjSaveBtn">儲存</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js?v=202612171500"></script>
 </body>
 </html>
