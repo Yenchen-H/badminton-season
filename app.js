@@ -3231,18 +3231,55 @@ function shareCanvas(title, sub, rows, rowH, drawRow) {
   return cv;
 }
 
-// 排名圖：名次、名字、戰績、積分
-function rankImage(session, matches) {
+// 先把成員照片載入成圖片，畫頭像時才拿得到
+function loadPhotos(ids) {
+  const photos = {};
+  return Promise.all(ids.map((id) => new Promise((resolve) => {
+    const m = memberOf(id);
+    if (!m || !m.photo) return resolve();
+    const img = new Image();
+    img.onload = () => { photos[id] = img; resolve(); };
+    img.onerror = () => resolve();   // 照片壞掉就改用文字頭像
+    img.src = m.photo;
+  }))).then(() => photos);
+}
+
+// 在畫布上畫圓形頭像：有照片用照片，沒有就用彩色圓底＋名字第一個字
+function drawAvatar(ctx, id, cx, cy, r, photos) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.closePath();
+  if (photos[id]) {
+    ctx.clip();
+    ctx.drawImage(photos[id], cx - r, cy - r, r * 2, r * 2);
+  } else {
+    ctx.fillStyle = colorOf(id);
+    ctx.fill();
+    const m = memberOf(id);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = `600 ${Math.round(r * 0.9)}px ${SHARE_FONT}`;
+    ctx.textAlign = "center";
+    ctx.fillText(m ? Array.from(m.name)[0].toUpperCase() : "?", cx, cy + 2);
+  }
+  ctx.restore();
+  ctx.textAlign = "left";
+}
+
+// 排名圖：名次、頭像、名字、戰績、積分
+async function rankImage(session, matches) {
   const table = computeTable(matches);
+  const photos = await loadPhotos(table.map((r) => r.id));
   return shareCanvas(session.title, `${dateLabel(session.date)} · 當天排名`, table, 96, (ctx, r, i, y, W) => {
     ctx.font = `700 40px ${SHARE_FONT}`;
     ctx.fillStyle = i < 3 ? "#C6F432" : "#9CA3AF";
     ctx.textAlign = "center";
-    ctx.fillText(String(i + 1), 110, y);
+    ctx.fillText(String(i + 1), 100, y);
     ctx.textAlign = "left";
+    drawAvatar(ctx, r.id, 180, y, 32, photos);
     ctx.fillStyle = "#FFFFFF";
     ctx.font = `600 40px ${SHARE_FONT}`;
-    ctx.fillText(fitText(ctx, nameOf(r.id), 430), 170, y);
+    ctx.fillText(fitText(ctx, nameOf(r.id), 380), 232, y);
     ctx.fillStyle = "#E5E7EB";
     ctx.font = `400 34px ${SHARE_FONT}`;
     ctx.fillText(`${r.wins} 勝 ${r.losses} 敗`, 640, y);
@@ -3329,7 +3366,7 @@ function canvasToFile(cv, name) {
 async function saveShareImage(where) {
   const src = shareSource(where);
   if (!src || src.matches.length === 0) return alert("還沒有完成的比賽");
-  const cv = src.kind === "rank" ? rankImage(src.session, src.matches) : resultsImage(src.session, src.matches);
+  const cv = src.kind === "rank" ? await rankImage(src.session, src.matches) : resultsImage(src.session, src.matches);
   const name = `${src.session.title}_${src.kind === "rank" ? "排名" : "比賽結果"}.png`.replace(/[\\/:*?"<>|]/g, "_");
   const file = await canvasToFile(cv, name);
   const url = URL.createObjectURL(file);
@@ -3345,7 +3382,7 @@ async function saveShareImage(where) {
 async function shareToLine(where) {
   const src = shareSource(where);
   if (!src || src.matches.length === 0) return alert("還沒有完成的比賽");
-  const cv = src.kind === "rank" ? rankImage(src.session, src.matches) : resultsImage(src.session, src.matches);
+  const cv = src.kind === "rank" ? await rankImage(src.session, src.matches) : resultsImage(src.session, src.matches);
   const name = `${src.kind === "rank" ? "排名" : "比賽結果"}.png`;
   const file = await canvasToFile(cv, name);
   // 手機、平板：叫出系統分享選單，裡面可以選 LINE，直接傳圖片
