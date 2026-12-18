@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111827">
   <title>羽球團賽季管理</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
-  <link rel="stylesheet" href="style.css?v=202612171640">
+  <link rel="stylesheet" href="style.css?v=202612180900">
 </head>
 <body>
 
@@ -81,24 +81,40 @@
         <div id="todayLive" class="hidden">
           <div class="live-bar">
             <span class="hint" id="playSummary"></span>
-            <button class="btn small" id="editAttendBtn"><i class="ti ti-edit"></i> 編輯場次</button>
+            <div class="live-actions">
+              <button class="btn small" id="editAttendBtn"><i class="ti ti-edit"></i> 編輯場次</button>
+              <button class="btn small end-btn" id="endDayBtn"><i class="ti ti-flag-check"></i> 結束今日賽程</button>
+            </div>
+          </div>
+
+          <div class="card closed-card hidden" id="closedCard">
+            <i class="ti ti-trophy"></i>
+            <div class="closed-text">
+              <b>今日賽程已結束</b>
+              <p class="hint" id="closedInfo"></p>
+            </div>
+            <button class="btn small hidden" id="reopenBtn"><i class="ti ti-rotate"></i> 重新開啟</button>
           </div>
 
           <div class="today-grid">
             <div class="courts" id="courts"></div>
 
             <div class="card side" id="tonightCard">
-              <h3>本場即時排行</h3>
+              <div class="card-head"><h3 id="tonightTitle">本場即時排行</h3><span class="share-btns" data-share="today-rank"></span></div>
               <div id="tonightRank"></div>
             </div>
 
             <div class="main-col">
               <div class="card" id="restCard">
-                <h3>休息中（上場次數少的排前面）</h3>
+                <h3>休息中（上場次數少的排前面）<span class="h3-note">點頭像可標記沒來／先走</span></h3>
                 <div class="rest-list" id="restList"></div>
+                <div class="away-row hidden" id="awayRow">
+                  <span class="muted">沒來／先走：</span>
+                  <span id="awayList"></span>
+                </div>
               </div>
               <div class="card done" id="doneCard">
-                <h3>已完成</h3>
+                <div class="card-head"><h3>已完成</h3><span class="share-btns" data-share="today-done"></span></div>
                 <div id="doneList"></div>
               </div>
             </div>
@@ -112,14 +128,18 @@
           <select id="seasonSelect" aria-label="切換賽季"></select>
           <i class="ti ti-chevron-down"></i>
         </div>
+        <div class="seg rank-seg" id="rankModeSeg">
+          <button class="seg-btn active" data-mode="points">積分榜</button>
+          <button class="seg-btn" data-mode="rate">勝率榜</button>
+        </div>
         <p class="hint" id="rankInfo"></p>
         <div class="card rank-table">
           <div class="rank-head">
-            <span></span><span>選手</span><span class="r">積分</span><span class="r">勝率</span>
+            <span></span><span>選手</span><span class="r" id="rankColA">積分</span><span class="r" id="rankColB">勝率</span>
           </div>
           <div id="rankList"></div>
         </div>
-        <p class="hint">勝隊每人 +2 分；同分時勝率高者在前</p>
+        <p class="hint" id="rankNote">勝隊每人 +2 分；同分時勝率高者在前</p>
       </section>
 
       <section class="view hidden" id="view-analysis">
@@ -241,11 +261,11 @@
             </div>
           </div>
           <div class="card">
-            <h3>當天排名</h3>
+            <div class="card-head"><h3>當天排名</h3><span class="share-btns" data-share="hist-rank"></span></div>
             <div id="hdRank"></div>
           </div>
           <div class="card">
-            <h3>所有比賽</h3>
+            <div class="card-head"><h3>所有比賽</h3><span class="share-btns" data-share="hist-done"></span></div>
             <div id="hdMatches"></div>
           </div>
           <button class="btn danger hidden" id="hdDelete"><i class="ti ti-trash"></i> 刪除整個場次</button>
@@ -391,6 +411,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=202612171640"></script>
+  <script type="module" src="app.js?v=202612180900"></script>
 </body>
 </html>

@@ -663,7 +663,18 @@ function courtsFor(n, choice) {
 
 // 某個場次實際使用的場地數（舊場次沒有設定，就用自動）
 function sessionCourts(s) {
-  return courtsFor(s.attendees.length, s.courts || "auto");
+  return courtsFor(activeAttendees(s).length, s.courts || "auto");
+}
+
+// 臨時沒來或先走的人：留在出席名單裡（打過的比賽照算），但之後不會再被排進比賽
+function awayOf(s) {
+  return new Set((s && s.away) || []);
+}
+
+// 還在場、可以排進比賽的人
+function activeAttendees(s) {
+  const away = awayOf(s);
+  return s.attendees.filter((id) => !away.has(id));
 }
 
 state.courtChoice = "auto";
@@ -764,7 +775,8 @@ async function scheduleNext(courts, session = currentSession()) {
   const freeCourts = courts.filter((c) => !unfinished.some((m) => m.court === c));
 
   const { plays, partners } = sessionStats(true);
-  let available = session.attendees.filter((id) => !busy.has(id));
+  if (session.closed) return;
+  let available = activeAttendees(session).filter((id) => !busy.has(id));
   const newMatches = [];
 
   for (const court of freeCourts) {
@@ -815,7 +827,7 @@ function pickQueuedTeams(court, session, excludeMatchId = null) {
   const otherBusy = new Set(state.matches
     .filter((m) => !isFinished(m) && m.court !== court && m.id !== excludeMatchId)
     .flatMap((m) => [...m.teamA, ...m.teamB]));
-  const available = session.attendees.filter((id) => !otherBusy.has(id));
+  const available = activeAttendees(session).filter((id) => !otherBusy.has(id));
   if (available.length < 4) return null;
   // 統計時把「這場預排」本身排除，重抽才不會被自己影響
   const { plays, partners } = sessionStats(true);
@@ -830,7 +842,7 @@ function pickQueuedTeams(court, session, excludeMatchId = null) {
 }
 
 async function queueNext(court, session = currentSession()) {
-  if (!session) return;
+  if (!session || session.closed) return;
   if (state.matches.some((m) => isQueued(m) && m.court === court)) return;
   const teams = pickQueuedTeams(court, session);
   if (!teams) {
@@ -961,7 +973,7 @@ function adjBenchIds() {
   const busyOther = new Set(state.matches
     .filter((m) => !isFinished(m) && m.court !== adj.court)
     .flatMap((m) => [...m.teamA, ...m.teamB]));
-  return s.attendees.filter((id) => !inThis.has(id) && !busyOther.has(id));
+  return activeAttendees(s).filter((id) => !inThis.has(id) && !busyOther.has(id));
 }
 
 function renderAdjust() {
@@ -1082,7 +1094,8 @@ function todaySub() {
   const s = currentSession();
   if (state.mode !== "view" || !s || needsStartCard()) return dateLabel(todayStr());
   const c = sessionCourts(s);
-  return `${dateLabel(s.date)} · 出席 ${s.attendees.length} 人 · ${c} 個場地`;
+  const away = awayOf(s).size;
+  return `${dateLabel(s.date)} · 出席 ${s.attendees.length - away} 人` + (away ? `（${away} 人沒來／先走）` : "") + ` · ${c} 個場地`;
 }
 
 // 今天還沒有場次、使用者也沒有特別選舊場次時，顯示「開始今天的場次」
@@ -1286,6 +1299,86 @@ function playerEl(id, plays, alignRight = false) {
   return row;
 }
 
+// =====================================================
+// 臨時沒來／先走
+// =====================================================
+
+async function markAway(id) {
+  const s = currentSession();
+  if (!s) return;
+  if (!confirm(`把「${nameOf(id)}」標記為沒來／先走？\n之後排賽不會再排到他，已經打完的比賽照樣算。`)) return;
+  try {
+    await updateDoc(doc(db, "sessions", s.id), { away: [...awayOf(s), id] });
+  } catch (err) {
+    alert("標記失敗：" + err.code);
+    return;
+  }
+  // 他如果已經被排進「下一場預告」，換一個人補上
+  const q = state.matches.find((m) => isQueued(m) && (m.teamA.includes(id) || m.teamB.includes(id)));
+  if (!q) return;
+  const away = new Set([...awayOf(s), id]);
+  const { plays } = sessionStats(true);
+  const otherBusy = new Set(state.matches
+    .filter((m) => !isFinished(m) && m.court !== q.court)
+    .flatMap((m) => [...m.teamA, ...m.teamB]));
+  const four = [...q.teamA, ...q.teamB];
+  const sub = s.attendees
+    .filter((x) => !away.has(x) && !otherBusy.has(x) && !four.includes(x))
+    .sort((a, b) => (plays[a] || 0) - (plays[b] || 0))[0];
+  try {
+    if (sub) {
+      const swap = (t) => t.map((x) => (x === id ? sub : x));
+      await updateDoc(doc(db, "matches", q.id), { teamA: swap(q.teamA), teamB: swap(q.teamB) });
+    } else {
+      await deleteDoc(doc(db, "matches", q.id));
+      alert("可以補上的人不夠，下一場預告已取消");
+    }
+  } catch (err) {
+    alert("更新下一場預告失敗：" + err.code);
+  }
+}
+
+async function unmarkAway(id) {
+  const s = currentSession();
+  if (!s) return;
+  if (!confirm(`「${nameOf(id)}」回來了？之後排賽會再排到他。`)) return;
+  try {
+    await updateDoc(doc(db, "sessions", s.id), { away: [...awayOf(s)].filter((x) => x !== id) });
+  } catch (err) {
+    alert("更新失敗：" + err.code);
+  }
+}
+
+// =====================================================
+// 結束今日賽程
+// =====================================================
+
+$("endDayBtn").addEventListener("click", async () => {
+  const s = currentSession();
+  if (!s) return;
+  const live = state.matches.filter(isLive);
+  const queued = state.matches.filter(isQueued);
+  let msg = "確定要結束今日賽程嗎？\n結束後不會再排新的比賽，排行就是今天的最終結果。";
+  if (live.length) msg += `\n\n注意：${live.map((m) => m.court + " 場").join("、")}還沒輸入比分，這場會被取消。`;
+  if (!confirm(msg)) return;
+  try {
+    for (const m of [...queued, ...live]) await deleteDoc(doc(db, "matches", m.id));
+    await updateDoc(doc(db, "sessions", s.id), { closed: true, closedAt: serverTimestamp() });
+  } catch (err) {
+    alert("結束失敗：" + err.code + (err.code === "permission-denied" ? "\n（請管理員更新 Firestore 規則，讓還沒輸入比分的比賽可以被取消）" : ""));
+  }
+});
+
+$("reopenBtn").addEventListener("click", async () => {
+  const s = currentSession();
+  if (!s || !confirm("要重新開啟今天的賽程嗎？")) return;
+  try {
+    await updateDoc(doc(db, "sessions", s.id), { closed: false });
+  } catch (err) {
+    alert("重新開啟失敗：" + err.code);
+  }
+});
+
 // 場地卡片下方：預排的下一場（預告），或「先排下一場」按鈕
 function nextUpEl(court, queued) {
   const box = document.createElement("div");
@@ -1323,13 +1416,11 @@ function nextUpEl(court, queued) {
   reBtn.innerHTML = `<i class="ti ti-refresh"></i> 重抽`;
   reBtn.addEventListener("click", () => reshuffleQueued(queued));
   btns.append(adjBtn, reBtn);
-  if (state.user) {
-    const cBtn = document.createElement("button");
-    cBtn.className = "btn small";
-    cBtn.textContent = "取消";
-    cBtn.addEventListener("click", () => cancelMatch(queued.id));
-    btns.appendChild(cBtn);
-  }
+  const cBtn = document.createElement("button");
+  cBtn.className = "btn small";
+  cBtn.textContent = "取消";
+  cBtn.addEventListener("click", () => cancelMatch(queued.id));
+  btns.appendChild(cBtn);
   box.append(head, teams, btns);
   return box;
 }
@@ -1337,6 +1428,18 @@ function nextUpEl(court, queued) {
 function renderLive() {
   const s = currentSession();
   const { plays, wins } = sessionStats();
+  const closed = !!s.closed;
+  const away = awayOf(s);
+  $("closedCard").classList.toggle("hidden", !closed);
+  $("endDayBtn").classList.toggle("hidden", closed);
+  $("editAttendBtn").classList.toggle("hidden", closed);
+  $("reopenBtn").classList.toggle("hidden", !(closed && state.user));
+  $("courts").classList.toggle("hidden", closed);
+  $("tonightTitle").textContent = closed ? "今日最終排名" : "本場即時排行";
+  if (closed) {
+    const fin = state.matches.filter(isFinished).length;
+    $("closedInfo").textContent = `共打了 ${fin} 場比賽，可以用右上角的按鈕把排名和比賽結果分享到 LINE 群組`;
+  }
   const unfinished = state.matches.filter((m) => !isFinished(m));
   // 依設定的場地數顯示；場地數改少時，還沒打完的那一場先保留到打完為止
   const courts = COURT_NAMES.filter((c, i) => i < sessionCourts(s) || unfinished.some((m) => m.court === c));
@@ -1416,11 +1519,9 @@ function renderLive() {
     card.querySelector(".adjust").addEventListener("click", () => openAdjust(current));
     [inA, inB].forEach((el) => el.addEventListener("input", () => { msg.textContent = ""; }));
 
-    if (state.user) {
-      const cancelBtn = card.querySelector(".cancel");
-      cancelBtn.classList.remove("hidden");
-      cancelBtn.addEventListener("click", () => cancelMatch(current.id));
-    }
+    const cancelBtn = card.querySelector(".cancel");
+    cancelBtn.classList.remove("hidden");
+    cancelBtn.addEventListener("click", () => cancelMatch(current.id));
     card.appendChild(nextUpEl(court, queued));
     courtsBox.appendChild(card);
   });
@@ -1428,13 +1529,15 @@ function renderLive() {
   // --- 休息中 ---
   const restBox = $("restList");
   restBox.innerHTML = "";
-  const resting = s.attendees
+  const resting = activeAttendees(s)
     .filter((id) => !busy.has(id))
     .sort((a, b) => (plays[a] || 0) - (plays[b] || 0));
-  $("restCard").classList.toggle("hidden", resting.length === 0);
+  $("restCard").classList.toggle("hidden", closed || (resting.length === 0 && away.size === 0));
   resting.forEach((id) => {
-    const item = document.createElement("div");
-    item.className = "rest-item";
+    const item = document.createElement("button");
+    item.className = "rest-item tappable";
+    item.title = "點一下標記沒來／先走";
+    item.addEventListener("click", () => markAway(id));
     const name = document.createElement("span");
     name.textContent = nameOf(id);
     item.append(avatarEl(id, 40, plays[id] || 0), name);
@@ -1447,16 +1550,30 @@ function renderLive() {
     restBox.appendChild(item);
   });
 
+  // --- 沒來／先走 ---
+  $("awayRow").classList.toggle("hidden", away.size === 0);
+  const awayBox = $("awayList");
+  awayBox.innerHTML = "";
+  [...away].filter((id) => s.attendees.includes(id)).forEach((id) => {
+    const chip = document.createElement("button");
+    chip.className = "chip away-chip";
+    chip.title = "點一下恢復出席";
+    chip.innerHTML = `<span></span> <i class="ti ti-arrow-back-up"></i>`;
+    chip.firstChild.textContent = nameOf(id);
+    chip.addEventListener("click", () => unmarkAway(id));
+    awayBox.appendChild(chip);
+  });
+
   // --- 上場次數摘要 ---
-  const counts = s.attendees.map((id) => plays[id] || 0);
-  $("playSummary").textContent = state.matches.length
+  const counts = activeAttendees(s).map((id) => plays[id] || 0);
+  $("playSummary").textContent = state.matches.length && counts.length
     ? `上場次數：最少 ${Math.min(...counts)} 場、最多 ${Math.max(...counts)} 場`
     : "";
 
   // --- 即時排行 ---
   const rankBox = $("tonightRank");
   rankBox.innerHTML = "";
-  const ranked = [...s.attendees].sort((a, b) =>
+  const ranked = s.attendees.filter((id) => !away.has(id) || plays[id]).sort((a, b) =>
     (wins[b] || 0) - (wins[a] || 0) || (plays[a] || 0) - (plays[b] || 0)
   );
   ranked.forEach((id, i) => {
@@ -1483,25 +1600,55 @@ function renderLive() {
   const done = state.matches.filter(isFinished).reverse();
   $("doneCard").classList.toggle("hidden", done.length === 0);
   done.forEach((m) => {
-    const aWin = m.scoreA > m.scoreB;
     const row = document.createElement("div");
     row.className = "done-row";
     const tag = document.createElement("span");
     tag.className = "tag";
     tag.textContent = `${m.court} 場`;
-    const ta = document.createElement("span");
-    ta.textContent = m.teamA.map(nameOf).join("、");
-    if (aWin) ta.classList.add("win");
-    const sc = document.createElement("span");
-    sc.className = "sc mono";
-    sc.textContent = `${m.scoreA}:${m.scoreB}`;
-    const tb = document.createElement("span");
-    tb.className = "r";
-    tb.textContent = m.teamB.map(nameOf).join("、");
-    if (!aWin) tb.classList.add("win");
-    row.append(tag, ta, sc, tb);
+    row.append(tag, ...resultCells(m));
     doneBox.appendChild(row);
   });
+}
+
+// 比賽結果的三格：A 隊、比分、B 隊；勝隊加粗並標「勝」
+function resultCells(m) {
+  const fin = isFinished(m);
+  const aWin = fin && m.scoreA > m.scoreB;
+  const bWin = fin && m.scoreB > m.scoreA;
+  const badge = () => {
+    const b = document.createElement("span");
+    b.className = "win-badge";
+    b.textContent = "勝";
+    return b;
+  };
+  const ta = document.createElement("span");
+  ta.className = "res-team" + (aWin ? " win" : fin ? " lose" : "");
+  const na = document.createElement("span");
+  na.textContent = m.teamA.map(nameOf).join("、");
+  ta.append(na);
+  if (aWin) ta.append(badge());
+
+  const sc = document.createElement("span");
+  sc.className = "sc mono";
+  if (fin) {
+    const a = document.createElement("b");
+    a.textContent = m.scoreA;
+    a.className = aWin ? "hi" : "lo";
+    const b = document.createElement("b");
+    b.textContent = m.scoreB;
+    b.className = bWin ? "hi" : "lo";
+    sc.append(a, ":", b);
+  } else {
+    sc.textContent = isQueued(m) ? "預排" : "未完成";
+  }
+
+  const tb = document.createElement("span");
+  tb.className = "res-team r" + (bWin ? " win" : fin ? " lose" : "");
+  if (bWin) tb.append(badge());
+  const nb = document.createElement("span");
+  nb.textContent = m.teamB.map(nameOf).join("、");
+  tb.append(nb);
+  return [ta, sc, tb];
 }
 
 // =====================================================
@@ -1651,6 +1798,22 @@ $("seasonSelect").addEventListener("change", (e) => {
   renderRank();
 });
 
+// 積分榜／勝率榜切換
+state.rankMode = "points";
+document.querySelectorAll("#rankModeSeg .seg-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.rankMode = btn.dataset.mode;
+    document.querySelectorAll("#rankModeSeg .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderRank();
+  });
+});
+
+// 勝率榜的門檻：至少要打滿「這段期間出賽最多的人」三成的場數，最少 5 場
+function rateThreshold(table) {
+  const most = Math.max(0, ...table.map((r) => r.wins + r.losses));
+  return Math.max(5, Math.ceil(most * 0.3));
+}
+
 function renderRank() {
   // 下拉選單：各賽季＋全部紀錄
   const sel = $("seasonSelect");
@@ -1681,15 +1844,30 @@ function renderRank() {
 
   const list = $("rankList");
   list.innerHTML = "";
-  const table = computeTable(matches).filter(notGuest);   // 臨時球友不列入賽季排名
+  let table = computeTable(matches).filter(notGuest);   // 臨時球友不列入賽季排名
+  const rateMode = state.rankMode === "rate";
+  $("rankColA").textContent = rateMode ? "勝率" : "積分";
+  $("rankColB").textContent = rateMode ? "戰績" : "勝率";
   if (table.length === 0) {
     list.innerHTML = '<p class="hint" style="padding:12px 0">這段期間還沒有比賽紀錄</p>';
+    $("rankNote").textContent = "";
     return;
   }
 
-  table.forEach((r, i) => {
+  let below = [];
+  if (rateMode) {
+    const need = rateThreshold(table);
+    const byRate = (a, b) => b.rate - a.rate || b.wins - a.wins || a.losses - b.losses;
+    below = table.filter((r) => r.wins + r.losses < need).sort(byRate);
+    table = table.filter((r) => r.wins + r.losses >= need).sort(byRate);
+    $("rankNote").textContent = `勝率榜：至少出賽 ${need} 場才列入排名（這段期間出賽最多者場數的三成，最少 5 場），避免只打幾場的人勝率過高。勝率相同時，勝場多者在前。`;
+  } else {
+    $("rankNote").textContent = "勝隊每人 +2 分；同分時勝率高者在前";
+  }
+
+  const lineFor = (r, i, muted) => {
     const row = document.createElement("div");
-    row.className = "rank-line" + (i === 0 ? " first" : "");
+    row.className = "rank-line" + (i === 0 && !muted ? " first" : "") + (muted ? " below" : "");
 
     const rk = document.createElement("span");
     rk.className = "rk mono";
@@ -1701,18 +1879,30 @@ function renderRank() {
     nm.textContent = nameOf(r.id);
     who.append(avatarEl(r.id, 32), nm);
 
+    const pct = Math.round(r.rate * 100);
     const pts = document.createElement("span");
     pts.className = "pts mono r";
-    pts.textContent = r.points;
+    pts.textContent = rateMode ? `${pct}%` : r.points;
 
     const rate = document.createElement("span");
     rate.className = "rate r";
-    const pct = Math.round(r.rate * 100);
-    rate.innerHTML = `<span class="mono">${pct}%</span><span class="rec">${r.wins}勝${r.losses}敗</span><span class="bar"><span style="width:${pct}%"></span></span>`;
+    rate.innerHTML = rateMode
+      ? `<span class="mono">${r.wins + r.losses} 場</span><span class="rec">${r.wins}勝${r.losses}敗</span><span class="bar"><span style="width:${pct}%"></span></span>`
+      : `<span class="mono">${pct}%</span><span class="rec">${r.wins}勝${r.losses}敗</span><span class="bar"><span style="width:${pct}%"></span></span>`;
 
+    if (muted) rk.textContent = "–";
     row.append(rk, who, pts, rate);
-    list.appendChild(row);
-  });
+    return row;
+  };
+
+  table.forEach((r, i) => list.appendChild(lineFor(r, i, false)));
+  if (below.length) {
+    const sep = document.createElement("p");
+    sep.className = "rank-sep";
+    sep.textContent = `出賽場數未達門檻（${below.length} 人）`;
+    list.appendChild(sep);
+    below.forEach((r, i) => list.appendChild(lineFor(r, i, true)));
+  }
 }
 
 // =====================================================
@@ -1862,17 +2052,7 @@ function historyMatchRow(m, label) {
   tag.textContent = label;
 
   const fin = isFinished(m);
-  const aWin = fin && m.scoreA > m.scoreB;
-  const ta = document.createElement("span");
-  ta.textContent = m.teamA.map(nameOf).join("、");
-  if (fin && aWin) ta.classList.add("win");
-  const sc = document.createElement("span");
-  sc.className = "sc mono";
-  sc.textContent = fin ? `${m.scoreA}:${m.scoreB}` : (isQueued(m) ? "預排" : "未完成");
-  const tb = document.createElement("span");
-  tb.className = "r";
-  tb.textContent = m.teamB.map(nameOf).join("、");
-  if (fin && !aWin) tb.classList.add("win");
+  const [ta, sc, tb] = resultCells(m);
   row.append(tag, ta, sc, tb);
 
   if (state.user) {
@@ -2996,3 +3176,220 @@ function renderReport() {
     check.appendChild(tl);
   }
 }
+
+// =====================================================
+// 分享：把排名和比賽結果畫成圖片，存檔或分享到 LINE
+// 用 canvas 自己畫，不需要額外套件，照片頭像也不會有跨網域問題
+// =====================================================
+
+const SHARE_FONT = '-apple-system, "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif';
+
+// 名字太長就截斷，加上「…」
+function fitText(ctx, text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let t = text;
+  while (t.length > 1 && ctx.measureText(t + "…").width > maxW) t = t.slice(0, -1);
+  return t + "…";
+}
+
+// 共用的畫布：深色背景、標題、頁尾網址
+function shareCanvas(title, sub, rows, rowH, drawRow) {
+  const W = 1080;
+  const top = 250;
+  const H = top + rows.length * rowH + 140;
+  const cv = document.createElement("canvas");
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#111827";
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#C6F432";
+  ctx.fillRect(0, 0, W, 12);
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#C6F432";
+  ctx.font = `600 34px ${SHARE_FONT}`;
+  ctx.fillText("🏸 羽球團", 60, 80);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = `700 54px ${SHARE_FONT}`;
+  ctx.fillText(fitText(ctx, title, W - 120), 60, 150);
+  ctx.fillStyle = "#9CA3AF";
+  ctx.font = `400 32px ${SHARE_FONT}`;
+  ctx.fillText(sub, 60, 205);
+  rows.forEach((r, i) => {
+    const y = top + i * rowH;
+    if (i % 2 === 0) {
+      ctx.fillStyle = "#1F2937";
+      ctx.fillRect(40, y, W - 80, rowH - 8);
+    }
+    drawRow(ctx, r, i, y + (rowH - 8) / 2, W);
+  });
+  ctx.fillStyle = "#6B7280";
+  ctx.font = `400 26px ${SHARE_FONT}`;
+  ctx.textAlign = "center";
+  ctx.fillText("yenchen-h.github.io/badminton-season", W / 2, H - 60);
+  ctx.textAlign = "left";
+  return cv;
+}
+
+// 排名圖：名次、名字、戰績、積分
+function rankImage(session, matches) {
+  const table = computeTable(matches);
+  return shareCanvas(session.title, `${dateLabel(session.date)} · 當天排名`, table, 96, (ctx, r, i, y, W) => {
+    ctx.font = `700 40px ${SHARE_FONT}`;
+    ctx.fillStyle = i < 3 ? "#C6F432" : "#9CA3AF";
+    ctx.textAlign = "center";
+    ctx.fillText(String(i + 1), 110, y);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = `600 40px ${SHARE_FONT}`;
+    ctx.fillText(fitText(ctx, nameOf(r.id), 430), 170, y);
+    ctx.fillStyle = "#E5E7EB";
+    ctx.font = `400 34px ${SHARE_FONT}`;
+    ctx.fillText(`${r.wins} 勝 ${r.losses} 敗`, 640, y);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#C6F432";
+    ctx.font = `700 38px ${SHARE_FONT}`;
+    ctx.fillText(`+${r.points}`, W - 80, y);
+    ctx.textAlign = "left";
+  });
+}
+
+// 比賽結果圖：場次、兩隊、比分，勝隊亮色加「勝」
+function resultsImage(session, matches) {
+  const ms = matches.filter(isFinished);
+  const counter = {};
+  const rows = ms.map((m) => {
+    counter[m.court] = (counter[m.court] || 0) + 1;
+    return { m, label: `${m.court}${counter[m.court]}` };
+  });
+  return shareCanvas(session.title, `${dateLabel(session.date)} · 比賽結果（${ms.length} 場）`, rows, 110, (ctx, { m, label }, i, y, W) => {
+    const aWin = m.scoreA > m.scoreB;
+    ctx.font = `400 28px ${SHARE_FONT}`;
+    ctx.fillStyle = "#6B7280";
+    ctx.fillText(label, 64, y);
+    const team = (ids, x, align, win) => {
+      ctx.textAlign = align;
+      ctx.font = `${win ? 700 : 400} 34px ${SHARE_FONT}`;
+      ctx.fillStyle = win ? "#FFFFFF" : "#9CA3AF";
+      const txt = fitText(ctx, ids.map(nameOf).join("、"), 300);
+      ctx.fillText(txt, x, y);
+      if (win) {
+        const w = ctx.measureText(txt).width;
+        const bx = align === "left" ? x + w + 12 : x - w - 60;
+        ctx.fillStyle = "#C6F432";
+        ctx.fillRect(bx, y - 22, 48, 44);
+        ctx.fillStyle = "#111827";
+        ctx.font = `700 28px ${SHARE_FONT}`;
+        ctx.textAlign = "center";
+        ctx.fillText("勝", bx + 24, y + 1);
+      }
+      ctx.textAlign = "left";
+    };
+    team(m.teamA, 140, "left", aWin);
+    team(m.teamB, W - 80, "right", !aWin);
+    ctx.textAlign = "center";
+    ctx.font = `700 42px ${SHARE_FONT}`;
+    ctx.fillStyle = aWin ? "#C6F432" : "#6B7280";
+    ctx.fillText(String(m.scoreA), W / 2 - 40, y);
+    ctx.fillStyle = "#6B7280";
+    ctx.fillText(":", W / 2, y);
+    ctx.fillStyle = aWin ? "#6B7280" : "#C6F432";
+    ctx.fillText(String(m.scoreB), W / 2 + 40, y);
+    ctx.textAlign = "left";
+  });
+}
+
+// 給 LINE 的純文字版本（電腦沒辦法直接分享圖片時使用）
+function shareText(kind, session, matches) {
+  const head = `🏸 ${session.title}（${dateLabel(session.date)}）`;
+  if (kind === "rank") {
+    const lines = computeTable(matches).map((r, i) => `${i + 1}. ${nameOf(r.id)}　${r.wins}勝${r.losses}敗　+${r.points}`);
+    return [head, "【當天排名】", ...lines].join("\n");
+  }
+  const lines = matches.filter(isFinished).map((m) => {
+    const aWin = m.scoreA > m.scoreB;
+    const a = m.teamA.map(nameOf).join("、") + (aWin ? "（勝）" : "");
+    const b = m.teamB.map(nameOf).join("、") + (aWin ? "" : "（勝）");
+    return `${m.court}場　${a} ${m.scoreA}:${m.scoreB} ${b}`;
+  });
+  return [head, "【比賽結果】", ...lines].join("\n");
+}
+
+// 依按鈕位置找出要分享哪個場次、哪些比賽
+function shareSource(where) {
+  const s = where.startsWith("today") ? currentSession() : state.sessions.find((x) => x.id === state.historyId);
+  if (!s) return null;
+  return { session: s, matches: matchesOf(s.id).filter(isFinished), kind: where.endsWith("rank") ? "rank" : "done" };
+}
+
+function canvasToFile(cv, name) {
+  return new Promise((resolve) => cv.toBlob((blob) => resolve(new File([blob], name, { type: "image/png" })), "image/png"));
+}
+
+async function saveShareImage(where) {
+  const src = shareSource(where);
+  if (!src || src.matches.length === 0) return alert("還沒有完成的比賽");
+  const cv = src.kind === "rank" ? rankImage(src.session, src.matches) : resultsImage(src.session, src.matches);
+  const name = `${src.session.title}_${src.kind === "rank" ? "排名" : "比賽結果"}.png`.replace(/[\\/:*?"<>|]/g, "_");
+  const file = await canvasToFile(cv, name);
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function shareToLine(where) {
+  const src = shareSource(where);
+  if (!src || src.matches.length === 0) return alert("還沒有完成的比賽");
+  const cv = src.kind === "rank" ? rankImage(src.session, src.matches) : resultsImage(src.session, src.matches);
+  const name = `${src.kind === "rank" ? "排名" : "比賽結果"}.png`;
+  const file = await canvasToFile(cv, name);
+  // 手機、平板：叫出系統分享選單，裡面可以選 LINE，直接傳圖片
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: src.session.title });
+      return;
+    } catch (err) {
+      if (err.name === "AbortError") return;   // 使用者自己關掉分享選單
+    }
+  }
+  // 電腦：改用 LINE 的文字分享
+  const text = shareText(src.kind, src.session, src.matches);
+  window.open("https://line.me/R/share?text=" + encodeURIComponent(text), "_blank", "noopener");
+}
+
+document.querySelectorAll(".share-btns").forEach((box) => {
+  const where = box.dataset.share;
+  const img = document.createElement("button");
+  img.className = "icon-btn";
+  img.title = "存成圖片";
+  img.setAttribute("aria-label", "存成圖片");
+  img.innerHTML = '<i class="ti ti-photo-down"></i>';
+  img.addEventListener("click", () => saveShareImage(where));
+  const line = document.createElement("button");
+  line.className = "icon-btn line-btn";
+  line.title = "分享到 LINE";
+  line.setAttribute("aria-label", "分享到 LINE");
+  line.innerHTML = '<i class="ti ti-brand-line"></i>';
+  line.addEventListener("click", () => shareToLine(where));
+  box.append(img, line);
+});
+
+// =====================================================
+// 平板、大螢幕：依螢幕大小把整個介面等比例放大
+// 手機維持原樣；觸控平板放大 1.2 倍；電腦螢幕越寬放越大（最多 1.25 倍）
+// =====================================================
+
+function fitScale() {
+  const w = window.innerWidth;
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  let z = 1;
+  if (w >= 768) z = touch ? 1.2 : Math.min(1.25, Math.max(1, w / 1400));
+  document.documentElement.style.zoom = z === 1 ? "" : String(z);
+}
+fitScale();
+window.addEventListener("resize", fitScale);
