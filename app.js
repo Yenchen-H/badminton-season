@@ -2296,6 +2296,18 @@ state.anaSeason = null;
 
 $("anaPlayer").addEventListener("change", (e) => { state.anaPlayer = e.target.value; renderAnalysis(); });
 $("anaSeason").addEventListener("change", (e) => { state.anaSeason = e.target.value; renderAnalysis(); });
+$("anaSession").addEventListener("change", (e) => { state.anaSession = e.target.value; renderAnalysis(); });
+
+// 依賽季／依場次切換
+state.anaScope = "season";
+state.anaSession = null;
+document.querySelectorAll("#anaScopeSeg .seg-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.anaScope = btn.dataset.scope;
+    document.querySelectorAll("#anaScopeSeg .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderAnalysis();
+  });
+});
 
 // 某位球員在一堆比賽中的完整數據
 function playerStats(pid, matches) {
@@ -2343,9 +2355,9 @@ function playerStats(pid, matches) {
 }
 
 // 把 { id: {games, wins} } 轉成排序好的清單，只留場數夠的
-function rankPairs(obj, highFirst = true) {
+function rankPairs(obj, highFirst = true, min = MIN_TOGETHER) {
   return Object.entries(obj)
-    .filter(([, v]) => v.games >= MIN_TOGETHER)
+    .filter(([, v]) => v.games >= min)
     .map(([id, v]) => ({ id, ...v, rate: v.wins / v.games }))
     .sort((a, b) => highFirst
       ? b.rate - a.rate || b.games - a.games
@@ -2372,7 +2384,12 @@ function renderAnalysis() {
   }
   ss.value = state.anaSeason;
 
-  const matches = matchesInSeason(state.anaSeason);
+  const bySession = state.anaScope === "session";
+  $("anaSeasonBar").classList.toggle("hidden", bySession);
+  $("anaSessionBar").classList.toggle("hidden", !bySession);
+
+  // 依場次時，球員選單列出所有有比賽紀錄的人
+  const matches = bySession ? state.allMatches : matchesInSeason(state.anaSeason);
 
   // --- 球員選單：這段期間有出賽的人，依積分排 ---
   const table = computeTable(matches);
@@ -2389,11 +2406,46 @@ function renderAnalysis() {
   if (!state.anaPlayer || !ids.includes(state.anaPlayer)) state.anaPlayer = ids[0] || null;
   ps.value = state.anaPlayer || "";
 
-  const st = state.anaPlayer ? playerStats(state.anaPlayer, matches) : null;
+  // --- 依場次：場次選單只列這位球員有上場的場次，最新的在前 ---
+  let scopeMatches = matches;
+  let session = null;
+  $("anaScopeInfo").textContent = "";
+  if (bySession) {
+    const pid = state.anaPlayer;
+    const played = state.sessions
+      .filter((s) => matchesOf(s.id).some((m) => isFinished(m) && (m.teamA.includes(pid) || m.teamB.includes(pid))))
+      .sort((a, b) => b.date.localeCompare(a.date) || (b.seq || 0) - (a.seq || 0));
+    const sel = $("anaSession");
+    sel.innerHTML = "";
+    played.forEach((s) => {
+      const o = document.createElement("option");
+      o.value = s.id;
+      o.textContent = `${s.date.slice(5).replace("-", "/")}　${s.title}`;
+      sel.appendChild(o);
+    });
+    if (!played.some((s) => s.id === state.anaSession)) state.anaSession = played[0] ? played[0].id : null;
+    sel.value = state.anaSession || "";
+    session = played.find((s) => s.id === state.anaSession) || null;
+    scopeMatches = session ? matchesOf(session.id) : [];
+    if (session) {
+      const t = computeTable(scopeMatches);
+      const rank = t.findIndex((r) => r.id === pid) + 1;
+      $("anaScopeInfo").textContent = `${dateLabel(session.date)} · 當天第 ${rank} 名（共 ${t.length} 人上場）`;
+    }
+  }
+
+  const st = state.anaPlayer ? playerStats(state.anaPlayer, scopeMatches) : null;
   const empty = !st || st.games === 0;
   $("anaEmpty").classList.toggle("hidden", !empty);
   $("anaBody").classList.toggle("hidden", empty);
   if (empty) return;
+
+  // 依場次時，搭檔和對手只要一起打過 1 場就列出來
+  const minPair = bySession ? 1 : MIN_TOGETHER;
+  $("anaChartTitle").textContent = bySession ? "積分走勢（每一場比賽後的累積積分）" : "積分走勢（每個場次後的累積積分）";
+  $("anaFormTitle").textContent = bySession ? "這個場次的勝敗" : "最近 10 場";
+  $("anaPartnerTitle").textContent = bySession ? "這個場次的搭檔" : `最佳搭檔（一起打 ${MIN_TOGETHER} 場以上）`;
+  $("anaOppTitle").textContent = bySession ? "這個場次的對手" : `對手分析（交手 ${MIN_TOGETHER} 場以上）`;
 
   // --- 數字卡片 ---
   $("stPts").textContent = st.points;
@@ -2401,12 +2453,13 @@ function renderAnalysis() {
   $("stGames").textContent = `${st.wins}勝${st.losses}敗`;
   $("stDiff").textContent = (st.avgDiff > 0 ? "+" : "") + st.avgDiff.toFixed(1);
 
-  renderTrendChart(st, matches);
+  if (bySession) renderMatchTrend(st, scopeMatches);
+  else renderTrendChart(st, scopeMatches);
 
-  // --- 最近 10 場 ---
+  // --- 最近 10 場（依場次：這個場次的每一場）---
   const formBox = $("anaForm");
   formBox.innerHTML = "";
-  st.results.slice(-10).forEach((w) => {
+  (bySession ? st.results : st.results.slice(-10)).forEach((w) => {
     const dot = document.createElement("span");
     dot.className = "dot " + (w ? "w" : "l");
     dot.textContent = w ? "勝" : "敗";
@@ -2416,14 +2469,39 @@ function renderAnalysis() {
   let streak = 0;
   const last = st.results[st.results.length - 1];
   for (let i = st.results.length - 1; i >= 0 && st.results[i] === last; i--) streak++;
-  $("anaStreak").textContent = `目前 ${streak} 連${last ? "勝" : "敗"}`;
+  $("anaStreak").textContent = bySession
+    ? `打了 ${st.games} 場，${st.wins} 勝 ${st.losses} 敗`
+    : `目前 ${streak} 連${last ? "勝" : "敗"}`;
+
+  // --- 依場次：列出這位球員當天的每一場 ---
+  $("anaMatchesCard").classList.toggle("hidden", !bySession);
+  if (bySession) {
+    const box = $("anaMatches");
+    box.innerHTML = "";
+    const pid = state.anaPlayer;
+    const counter = {};
+    scopeMatches.filter(isFinished).forEach((m) => {
+      counter[m.court] = (counter[m.court] || 0) + 1;
+      if (!m.teamA.includes(pid) && !m.teamB.includes(pid)) return;
+      const row = document.createElement("div");
+      row.className = "done-row";
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = `${m.court}${counter[m.court]}`;
+      row.append(tag, ...resultCells(m));
+      box.appendChild(row);
+    });
+  }
 
   // --- 搭檔、對手 ---
-  renderPairList($("anaPartners"), rankPairs(st.partners).slice(0, 5), "搭檔");
-  const opp = rankPairs(st.opponents);
+  renderPairList($("anaPartners"), rankPairs(st.partners, true, minPair).slice(0, 5), "搭檔");
+  const opp = rankPairs(st.opponents, true, minPair);
   const oppBox = $("anaOpponents");
   oppBox.innerHTML = "";
-  if (opp.length === 0) {
+  if (bySession) {
+    // 一個場次交手次數很少，不標「最好打／苦主」，直接列出每位對手的戰績
+    opp.forEach((o) => oppBox.appendChild(pairRow(o)));
+  } else if (opp.length === 0) {
     oppBox.innerHTML = `<p class="hint">交手次數還不夠多</p>`;
   } else {
     const best = opp[0];
@@ -2467,6 +2545,14 @@ function pairRow(p, label = null, tone = "w") {
   return row;
 }
 
+// 依場次：每一場比賽後的累積積分
+function renderMatchTrend(st, matches) {
+  let total = 0;
+  const points = [{ label: "開始", value: 0 },
+    ...st.results.map((w, i) => ({ label: `第 ${i + 1} 場`, value: (total += w ? WIN_PTS : 0) }))];
+  drawTrend(points, `共 ${st.results.length} 場，拿到 ${total} 分`);
+}
+
 // 積分走勢圖：用 SVG 自己畫，不需要額外的圖表套件
 function renderTrendChart(st, matches) {
   const box = $("anaChart");
@@ -2479,7 +2565,11 @@ function renderTrendChart(st, matches) {
 
   let total = 0;
   const points = sessionIds.map((s) => ({ label: dateLabel(s.date).split(" ")[0], value: (total += st.bySession[s.id]) }));
+  drawTrend(points, `共 ${points.length} 個場次，累積 ${total} 分`);
+}
 
+function drawTrend(points, note) {
+  const box = $("anaChart");
   const W = 320, H = 140, padL = 30, padR = 10, padT = 12, padB = 24;
   const maxV = Math.max(...points.map((p) => p.value), 2);
   const x = (i) => padL + (points.length === 1 ? (W - padL - padR) / 2 : i * (W - padL - padR) / (points.length - 1));
@@ -2500,7 +2590,7 @@ function renderTrendChart(st, matches) {
       <text x="${x(0)}" y="${H - 6}" fill="#6B7280" font-size="10" text-anchor="start">${first.label}</text>
       ${points.length > 1 ? `<text x="${x(points.length - 1)}" y="${H - 6}" fill="#6B7280" font-size="10" text-anchor="end">${lastP.label}</text>` : ""}
     </svg>
-    <p class="hint">共 ${points.length} 個場次，累積 ${lastP.value} 分</p>`;
+    <p class="hint">${note}</p>`;
 }
 
 // =====================================================
